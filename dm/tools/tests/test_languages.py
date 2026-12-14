@@ -31,7 +31,7 @@ def control(tmp, flag):   # a control.nacp with this SupportedLanguageFlag
 class Languages(unittest.TestCase):
     def test_polish_and_thai_follow_the_switch_entries(self):   # entries 16 and 17: the first 16 keep their bits
         self.assertEqual([c for c, _ in nacp.LANGUAGES], SWITCH + ['pl', 'th'])
-        self.assertEqual(dict(nacp.LANGUAGES)['pl'], '波兰语'); self.assertEqual(dict(nacp.LANGUAGES)['th'], '泰语')
+        self.assertEqual(dict(nacp.LANGUAGES)['pl'], 'Polish'); self.assertEqual(dict(nacp.LANGUAGES)['th'], 'Thai')
 
     def test_control_data_lists_them_by_bits_16_and_17(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -42,7 +42,7 @@ class Languages(unittest.TestCase):
             self.assertEqual(nacp.languages(control(tmp, 1 << 18)), [])   # a bit no entry has names nothing
 
     def test_the_nsp_script_takes_them_by_code_or_name(self):
-        for typed, code in (('pl', 'pl'), ('PL', 'pl'), ('波兰语', 'pl'), ('polish', 'pl'), ('th', 'th'), ('泰语', 'th'), (' thai ', 'th')):
+        for typed, code in (('pl', 'pl'), ('PL', 'pl'), ('Polish', 'pl'), ('polish', 'pl'), ('th', 'th'), ('Thai', 'th'), (' thai ', 'th')):
             self.assertEqual(nsp.language_code(typed), code)
         self.assertIsNone(nsp.language_code('pl-PL'))   # not a code the SDK has
 
