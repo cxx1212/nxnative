@@ -745,7 +745,7 @@ class Pack(Base):
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / 'main.fixups.tsv').write_text('')
             row = lambda path: [s for s in settings.build(f'{TID:016X}', tmp, str(path))['settings'] if s['env'] == 'DM_LANG']
-            self.assertEqual(row(control)[0]['options'], [['en-US', 'American English'], ['ja', 'Japanese']])
+            self.assertEqual(row(control)[0]['options'], [['en-US', '美式英语'], ['ja', '日语']])
             self.assertEqual(row(control)[0]['note'], '')   # the list is the game's own
         self.assertEqual(nsp.languages_control(b, u), b / 'control.nacp')   # the packed version's own list wins when it has one
         nac = bytearray(nac); struct.pack_into('<I', nac, 0x302C, 0b11); (u / 'control.nacp').write_bytes(nac)

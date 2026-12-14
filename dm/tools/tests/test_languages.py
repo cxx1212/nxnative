@@ -31,7 +31,7 @@ def control(tmp, flag):   # a control.nacp with this SupportedLanguageFlag
 class Languages(unittest.TestCase):
     def test_polish_and_thai_follow_the_switch_entries(self):   # entries 16 and 17: the first 16 keep their bits
         self.assertEqual([c for c, _ in nacp.LANGUAGES], SWITCH + ['pl', 'th'])
-        self.assertEqual(dict(nacp.LANGUAGES)['pl'], 'Polish'); self.assertEqual(dict(nacp.LANGUAGES)['th'], 'Thai')
+        self.assertEqual(dict(nacp.LANGUAGES)['pl'], '波兰语'); self.assertEqual(dict(nacp.LANGUAGES)['th'], '泰语')
 
     def test_control_data_lists_them_by_bits_16_and_17(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -42,7 +42,7 @@ class Languages(unittest.TestCase):
             self.assertEqual(nacp.languages(control(tmp, 1 << 18)), [])   # a bit no entry has names nothing
 
     def test_the_nsp_script_takes_them_by_code_or_name(self):
-        for typed, code in (('pl', 'pl'), ('PL', 'pl'), ('Polish', 'pl'), ('polish', 'pl'), ('th', 'th'), ('Thai', 'th'), (' thai ', 'th')):
+        for typed, code in (('pl', 'pl'), ('PL', 'pl'), ('波兰语', 'pl'), ('polish', 'pl'), ('th', 'th'), ('泰语', 'th'), (' thai ', 'th')):
             self.assertEqual(nsp.language_code(typed), code)
         self.assertIsNone(nsp.language_code('pl-PL'))   # not a code the SDK has
 
@@ -56,8 +56,8 @@ class Languages(unittest.TestCase):
         def row(listed):
             with tempfile.TemporaryDirectory() as tmp, patch.object(settings.nacp, 'languages', return_value=listed), patch.dict(os.environ, {'GFXAPI': 'nvn', 'DM_LANG': 'en-US'}):
                 return next(s for s in settings.build(BOTW, tmp, Path(tmp) / 'control.nacp')['settings'] if s['env'] == 'DM_LANG')
-        self.assertEqual(row(['en-US', 'pl', 'th'])['options'], [['en-US', 'American English'], ['pl', 'Polish'], ['th', 'Thai']])
-        self.assertEqual(row([])['options'][-2:], [['pl', 'Polish'], ['th', 'Thai']])   # no list: every language, with the note
+        self.assertEqual(row(['en-US', 'pl', 'th'])['options'], [['en-US', '美式英语'], ['pl', '波兰语'], ['th', '泰语']])
+        self.assertEqual(row([])['options'][-2:], [['pl', '波兰语'], ['th', '泰语']])   # no list: every language, with the note
 
 
 if __name__ == '__main__':
