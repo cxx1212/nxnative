@@ -19,3 +19,7 @@ On the M4 Pro, the A-1 arrival sequence from the first exterior draw to the tran
 The M4 Pro development host reached the title screen, created a save, loaded it on a later boot and entered A-1, Poltergust 5000. Press A to start, choose the first file and confirm Gloomy Manor and A-1. Use A through the briefing and Plus to skip when offered.
 
 At the original 30 fps setting, the windowed run with audio and Metal HUD averaged 29.8 fps over 3,600 positive on-screen intervals including the menus and opening scenes. Outside Gloomy Manor, standing still with the flashlight and minimap visible, frames 3538–3598 held 30.0 fps (33.33 ms). Including the two screenshot stalls at 3537 and 3599 gives 28.5 fps. This is a two-second sample. No runtime red lines or audio underruns occurred in the verified run. Combat, later rooms, online play and iOS remain untested.
+
+## Cheats
+
+The launcher's two cheat switches （硬币16k coins 16000, 生命1000 health 1000, both default on) are build-time stubs in the ARM32 translator (`dm/tools/arm32_xlate.c`): at `main+0x120fe8` and `main+0x39d7b4` the translated code checks a flag word on the module's cheat page (the `CHEAT_PAGE` fixup) and either runs the game's own load or sets the field, the semantics of the cheat file's caves. Runtime cheat writes cannot reach translated code, so the host writes the flags at game start (`dm_arm32_cheats_apply` in `dm/host/loader.c`) from `DM_CHEAT_SLOT1/2`. The sites are gated to main build `a71ec0b9` with the reviewed instruction words checked at translation time.

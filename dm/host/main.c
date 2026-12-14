@@ -213,6 +213,7 @@ int main(int argc, char **argv) {
         LOG("host loading already finished early in the background (dm_host_preload_start)");
     } else host_preload(argc, argv);
     { void dm_fps_state_apply(void); dm_fps_state_apply(); }   // frame rate and render scale into the frame step state page (loader.c): the iOS launcher sets them after the loading began
+    { void dm_arm32_cheats_apply(void); dm_arm32_cheats_apply(); }   // a 32-bit ARM module's build-time cheat flags (loader.c), from the same launcher switches
     dm_session_events_start();
     front_run(guest_main);
     return 0;

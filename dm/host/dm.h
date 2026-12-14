@@ -147,6 +147,8 @@ typedef struct {
     int fstep_variable;        // the rewritten main consumes elapsed-time steps at the 60 fps target
     uint32_t cheat_stubs;      // the build carries build-time stubs for the launcher's cheat switches (the WONDER_CHEATS fixup): the host writes DM_CHEAT_SLOT1..8 to the state page +0xc0.. and the cheat VM leaves those cheats to their stubs
     uint64_t widen_slots_off;  // a slot block in the writable page after the key page for the wider screen's replacement values (the WIDEN_SLOTS fixup; Super Mario Bros. Wonder's sdk display sizes): the host writes them there; 0 = none
+    uint64_t cheat_page_off;   // a 32-bit ARM module's build-time cheat flag page (the CHEAT_PAGE fixup): the host writes DM_CHEAT_SLOT1.. there at game start; 0 = none
+    uint32_t cheat_count;      // the flags on that page (CHEAT_COUNT)
     int movie_native_color_keys; // the movie SDK's MediaData uses the native buffer's colour index directly (MOVIE_NATIVE_COLOR_KEYS)
     int64_t patch_off;         // patch area relative to the base; negative = before the base (image too large, see patch_nso.py FAR), and size does not include it
     uint64_t image_size, file_image_len, patch_len;   // only with the patch area before the base: whole image (with bss and key page), length of the image part of the file, patch area length

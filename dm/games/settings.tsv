@@ -61,6 +61,8 @@ DM_CHEAT_SLOT1	toggle	金币获得后变为99/!金币获得后变为99	1	fixups:
 DM_CHEAT_SLOT2	toggle	超级玛丽人头数99/!超级玛丽人头数99	1	fixups:WONDER_CHEATS	游戏	超级玛丽人头数99	金手指
 DM_CHEAT_SLOT3	toggle	受伤后触发闪闪模式/!受伤后触发闪闪模式	1	fixups:WONDER_CHEATS	游戏	受伤后触发闪闪模式	金手指
 DM_CHEAT_SLOT4	toggle	999紫色复活币/!999紫色复活币	1	fixups:WONDER_CHEATS	游戏	999紫色复活币	金手指
+DM_CHEAT_SLOT1	toggle	硬币16k/!硬币16k	1	fixups:LM2_CHEATS	游戏	硬币16k	金手指
+DM_CHEAT_SLOT2	toggle	生命1000/!生命1000	1	fixups:LM2_CHEATS	游戏	生命1000	金手指
 DM_FPS_THERMAL_CAP	toggle	-	1	platform:ios	性能	发热限帧	设备发热或低电量模式时自动把帧率上限降到 30 帧，恢复后自动解除。
 DM_WIDE_FALLBACK	toggle	-	1	platform:ios	性能	宽屏故障回退	宽屏下画面冻结或崩溃时自动退回 16:9 并给出提示，可在启动页重新开启宽屏。
 DM_PRESENT_SNAP	toggle	-	DM_GAME_PRESENT_SNAP	gfxapi:nvn	性能	帧缓冲	最多增加一帧显示延迟。

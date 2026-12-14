@@ -589,6 +589,9 @@ static void read_layout(module_t *m, const char *dir) {
         else if (!strcmp(key, "FROMSOFT_FLIPPER_COUNT")) m->fromsoft_flipper_count = (uint32_t)v;
         else if (!strcmp(key, "FPS_STARTUP_INTERVAL")) m->fps_startup_interval = v;
         else if (!strcmp(key, "FPS_CUT_MODE")) m->fps_cut_mode = v;
+        else if (!strcmp(key, "CHEAT_PAGE")) m->cheat_page_off = v;
+        else if (!strcmp(key, "CHEAT_COUNT")) m->cheat_count = (uint32_t)v;
+        else if (!strcmp(key, "LM2_CHEATS")) m->cheat_stubs = (uint32_t)v;
         else if (!strcmp(key, "LIQUID_RENDER_PERIOD")) m->liquid_render_period = v;
         else if (!strcmp(key, "MONOLITH_INTERVAL")) m->monolith_interval = v;
         else if (!strcmp(key, "ALIAS_CUT")) {
@@ -632,6 +635,9 @@ static void read_layout(module_t *m, const char *dir) {
         if (m->fps_cut_mode && (m->fps_cut_mode < m->file_image_len || (m->fps_cut_mode & 0x3fff) ||
                                 m->image_size > UINT32_MAX || m->fps_cut_mode != m->image_size - 0x4000))
             die("%s: invalid 32-bit timing page", path);
+        if (m->cheat_page_off && (m->cheat_page_off < m->file_image_len || (m->cheat_page_off & 0x3fff) ||
+                                  m->cheat_page_off + 0x4000 > m->image_size || !m->cheat_count || m->cheat_count > 8))
+            die("%s: invalid 32-bit cheat flag page", path);
         return;
     }
     if (!m->patch_off || m->key_page_off % 0x4000 || m->key_page_size != 0x4000 || seen != (1u << KEY_N) - 1)
@@ -819,6 +825,24 @@ void dm_fps_state_apply(void) {
     }
     char cap[32]; snprintf(cap, sizeof cap, ", capped at %d fps", t);
     LOG("%s: frame step %s%s (%s)", g_fps_mod, !t ? "as the game sets it" : dm_fps_variable ? "in measured frame intervals" : g_fstep_t120 ? "in ticks of 1/120 s decided by the host" : "in whole vsyncs decided by the host", t ? cap : "", e ? "DM_FPS_TARGET" : "game profile fps_target");
+}
+
+// A 32-bit ARM module's build-time cheat flags (arm32_xlate.c CHEAT_PAGE): the translated stubs read them, so they are
+// written at game start from the launcher's DM_CHEAT_SLOT1.. switches (default on, as the launcher rows default), the
+// ARM32 counterpart of the state page's +0xc0 slots. The page is part of the guest image, mapped read-write
+void dm_arm32_cheats_apply(void) {
+    for (int i = 0; i < g_nmod; i++) {
+        module_t *m = &g_mod[i];
+        if (!m->is_arm32 || !m->cheat_page_off || !m->base) continue;
+        for (uint32_t k = 0; k < m->cheat_count; k++) {
+            char name[24]; snprintf(name, sizeof name, "DM_CHEAT_SLOT%u", k + 1);
+            const char *e = getenv(name);
+            uint32_t on = !e || !*e || e[0] != '!';   // the launcher's cheat switches: a cheat's name is on, "!" and its name is off, unset is on
+            uint32_t v = on;
+            memcpy(m->base + m->cheat_page_off + k * 4, &v, 4);
+            LOG("cheats: %s slot %u %s (flag page +%#llx)", m->name, k + 1, on ? "on" : "off", (unsigned long long)m->cheat_page_off);
+        }
+    }
 }
 static void install_key_page(module_t *m) {
     if (m->key_page_off + m->key_page_size > m->size) die("%s: key page out of range", m->name);

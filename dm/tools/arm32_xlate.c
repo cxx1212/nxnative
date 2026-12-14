@@ -2230,8 +2230,43 @@ static uint32_t level5_interval(const uint8_t *text, uint32_t size) {
     return site;
 }
 
+
+// Build-time cheat stubs for Luigi's Mansion 2 HD (main a71ec0b9): the game's cheat file patches two instructions
+// (coins: ldr r0,[r4,#0x188]; health: vldr s3,[r4,#0x2c]) with caves that set the field (16000 coins, 1000 health).
+// Runtime cheat writes cannot reach translated code, so the translator emits the cave semantics gated by a flag
+// word in a dedicated guest page (CHEAT_PAGE fixup); the host writes the launcher's DM_CHEAT_SLOT1/2 there.
+// A flag of 0 runs the game's own instruction, as the cheat file's restore entries do.
+typedef struct { uint32_t site, orig; int slot; } cheat_site_t;
+static const cheat_site_t LM2_CHEATS[] = {
+    { 0x120FE8, 0xE5940188, 0 },   // ldr r0,[r4,#0x188] -> r0 = 16000, [r4,#0x188] = 16000
+    { 0x39D7B4, 0xED941A0B, 1 },   // vldr s3,[r4,#0x2c] -> s3 = 1000.0, [r4,#0x2c] = 1000.0
+};
+
+static void emit_cheat_stub(emit_t *e, const cheat_site_t *cs, uint32_t cheat_page) {
+    emit_load_guest_pc(e, REG_X15, cheat_page + (uint32_t)cs->slot * 4, REG_X16);
+    emit(e, a64_ldr_uxtw(2, REG_X15, REG_BASE, REG_X15));   // w15 = the cheat's flag
+    size_t cbz_idx = e->len; emit(e, a64_cbz(0, REG_X15, 0));   // flag 0: the game's own instruction
+    if (cs->slot == 0) {
+        emit_mov_imm32(e, 0, 16000);                        // guest r0 = 16000
+        emit(e, a64_add_imm(0, 0, REG_X16, 4, 0x188, 0));  // w16 = r4 + 0x188
+        emit(e, a64_add_uxtw(REG_X16, REG_BASE, REG_X16));
+        emit(e, a64_str_uimm(2, 0, REG_X16, 0));            // [r4,#0x188] = 16000
+    } else {
+        emit_mov_imm32(e, REG_X16, 0x447A0000);            // 1000.0f
+        emit(e, a64_ins_w(0, 3, REG_X16));                  // guest s3 = 1000.0
+        emit(e, a64_add_imm(0, 0, REG_X16, 4, 0x2C, 0));   // w16 = r4 + 0x2c
+        emit(e, a64_add_uxtw(REG_X16, REG_BASE, REG_X16));
+        emit_load_s(e, 16, 3);
+        emit(e, a64_str_s(16, REG_X16, 0));                 // [r4,#0x2c] = 1000.0
+    }
+    size_t b_idx = e->len; emit(e, a64_b(0));
+    e->code[cbz_idx] = a64_cbz(0, REG_X15, (int32_t)(e->len - cbz_idx));
+    translate_insn(e, cs->orig);
+    e->code[b_idx] = a64_b((int32_t)(e->len - b_idx));
+}
+
 static int translate_text(int thumb, const uint8_t *text, uint32_t text_size, const char *tr_path, const char *idx_path,
-                          uint32_t interval_site, uint32_t timing_page,
+                          uint32_t interval_site, uint32_t timing_page, const cheat_site_t *cheats, int ncheats, uint32_t cheat_page,
                           uint32_t *out_tr_size, uint32_t *out_lowered, uint32_t *out_fb) {
     uint32_t nwords = text_size / 4;
     uint32_t *tr_off = malloc((size_t)(nwords + 4) * sizeof(uint32_t));
@@ -2245,7 +2280,10 @@ static int translate_text(int thumb, const uint8_t *text, uint32_t text_size, co
     for (uint32_t i = 0; i < nwords; i++) {
         e.cur_off = i * 4;
         tr_off[i] = (uint32_t)(e.len * 4);
-        translate_insn(&e, rd32(text + i * 4));
+        const cheat_site_t *cs = NULL;
+        for (int ci = 0; ci < ncheats; ci++) if (cheats[ci].site == e.cur_off) cs = &cheats[ci];
+        if (cs) emit_cheat_stub(&e, cs, cheat_page);
+        else translate_insn(&e, rd32(text + i * 4));
         if (interval_site && e.cur_off == interval_site) {
             // Only promote two-refresh frames. Preserve zero, other rates and NZCV.
             emit_load_guest_pc(&e, REG_X15, timing_page, REG_X16);
@@ -2314,7 +2352,7 @@ int main(int argc, char **argv) {
         if (fread(buf, 1, (size_t)sz, f) != (size_t)sz) { fclose(f); return 1; }
         fclose(f);
         uint32_t tr_sz = 0, nl = 0, nfb = 0;
-        if (translate_text(thumb, buf, (uint32_t)sz, argv[3], argv[4], 0, 0, &tr_sz, &nl, &nfb)) return 1;
+        if (translate_text(thumb, buf, (uint32_t)sz, argv[3], argv[4], 0, 0, NULL, 0, 0, &tr_sz, &nl, &nfb)) return 1;
         fprintf(stderr, "arm32_xlate --raw: %ld bytes -> %u bytes AArch64 (%u lowered, %u fallback)\n", sz, tr_sz, nl, nfb);
         free(buf);
         return 0;
@@ -2373,7 +2411,20 @@ int main(int argc, char **argv) {
     uint32_t tr_sz = 0, nl = 0, nfb = 0;
     uint32_t site = level5_interval(img + mo[0], sz[0]);
     if (site && image_size > UINT32_MAX - 0x4000) return 1;
-    if (translate_text(thumb, img + mo[0], sz[0], p_tr, p_idx, site, image_size, &tr_sz, &nl, &nfb)) return 1;
+    const cheat_site_t *cheats = NULL; int ncheats = 0; uint32_t cheat_page = 0;
+    if (!strcmp(bid, "a71ec0b9ff4f54cb41a5de4cf7472d89")) {
+        cheats = LM2_CHEATS; ncheats = (int)(sizeof LM2_CHEATS / sizeof *LM2_CHEATS);
+        for (int ci = 0; ci < ncheats; ci++) {
+            uint32_t w = rd32(img + mo[0] + cheats[ci].site);
+            if (w != cheats[ci].orig) {
+                fprintf(stderr, "arm32_xlate: cheat site %#x holds %#08x, not the reviewed %#08x; refusing to stub it\n", cheats[ci].site, w, cheats[ci].orig);
+                return 1;
+            }
+        }
+        if (image_size > UINT32_MAX - 0x8000) return 1;
+        cheat_page = image_size; image_size += 0x4000;   // before the timing page, which stays the image's last page
+    }
+    if (translate_text(thumb, img + mo[0], sz[0], p_tr, p_idx, site, image_size, cheats, ncheats, cheat_page, &tr_sz, &nl, &nfb)) return 1;
 
     FILE *ff = fopen(p_fix, "w");
     if (!ff) return 1;
@@ -2383,6 +2434,12 @@ int main(int argc, char **argv) {
     fprintf(ff, "# RO_OFF\t%x\n", mo[1]);
     fprintf(ff, "# DATA_OFF\t%x\n", mo[2]);
     fprintf(ff, "# FILE_IMAGE_LEN\t%x\n", file_end);
+    if (ncheats) {
+        fprintf(stderr, "arm32_xlate: %d build-time cheat stubs, flag page at %#x\n", ncheats, cheat_page);
+        fprintf(ff, "# CHEAT_PAGE\t%x\n", cheat_page);
+        fprintf(ff, "# CHEAT_COUNT\t%x\n", ncheats);
+        fprintf(ff, "# LM2_CHEATS\t1\n");
+    }
     if (site) {
         fprintf(stderr, "arm32_xlate: Level-5 frame step and present interval at +%#x\n", site);
         fprintf(ff, "# FPS_CUT_MODE\t%x\n", image_size);
