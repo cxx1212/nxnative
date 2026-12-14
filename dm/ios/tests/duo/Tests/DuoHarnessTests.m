@@ -604,12 +604,109 @@ static Class DuoHarnessInstallReservedRegionProbe(UIView *view) API_AVAILABLE(io
     XCTAssertEqual(input.touch_count, 0);
 }
 
+- (void)testPictureFillCoversTheLandscapeViewWithoutStretching {
+    XCTAssertEqual(dm_picture_mode("fill"), DM_PIC_FILL);
+    XCTAssertEqual(dm_picture_mode("fit"), DM_PIC_FIT);
+    XCTAssertEqual(dm_picture_mode("blur"), DM_PIC_BLUR);
+    XCTAssertEqual(dm_picture_mode("joycon"), DM_PIC_JOYCON);
+    XCTAssertEqual(dm_picture_mode(NULL), DM_PIC_JOYCON, @"Unset keeps the setting's default, Joy-Con fill");
+    XCTAssertEqual(dm_picture_mode(""), DM_PIC_JOYCON);
+    const CGRect sizes[] = {CGRectMake(0, 0, 844, 390), CGRectMake(0, 0, 932, 430), CGRectMake(0, 0, 1024, 768), CGRectMake(0, 0, 1280, 720)};
+    for (NSUInteger i = 0; i < 4; i++) {
+        CGRect bounds = sizes[i];
+        DmLayout fit = dm_layout(bounds, UIEdgeInsetsZero, NO, CGRectNull, DM_PICTURE_16_9);
+        DmLayout fill = dm_layout_picture(fit, bounds, DM_PIC_FILL, DM_PICTURE_16_9);
+        XCTAssertTrue(CGRectEqualToRect(dm_layout_picture(fit, bounds, DM_PIC_FIT, DM_PICTURE_16_9).game, fit.game), @"Fit leaves the layout as it was");
+        XCTAssertFalse(fill.separated);
+        XCTAssertTrue(CGRectEqualToRect(fill.controls, bounds), @"The touch controls keep the full view");
+        XCTAssertEqualWithAccuracy(fill.game.size.width / fill.game.size.height, 16.0 / 9.0, 0.0001, @"Fill scales, never stretches");
+        XCTAssertTrue(CGRectContainsRect(CGRectInset(fill.game, -0.001, -0.001), bounds), @"Fill covers the whole view");
+        XCTAssertEqualWithAccuracy(CGRectGetMidX(fill.game), CGRectGetMidX(bounds), 0.001);
+        XCTAssertEqualWithAccuracy(CGRectGetMidY(fill.game), CGRectGetMidY(bounds), 0.001);
+        XCTAssertTrue(fill.game.size.width == bounds.size.width || fill.game.size.height == bounds.size.height,
+                      @"The smallest cover: one side matches the view");
+    }
+    CGRect wide = dm_aspect_fill(CGRectMake(0, 0, 844, 390), DM_PICTURE_16_9);
+    XCTAssertEqualWithAccuracy(wide.size.height, 474.75, 0.001);
+    XCTAssertEqualWithAccuracy(CGRectGetMinY(wide), -42.375, 0.001, @"A wide iPhone crops the top and the bottom");
+    CGRect pad = dm_aspect_fill(CGRectMake(0, 0, 1024, 768), DM_PICTURE_16_9);
+    XCTAssertEqualWithAccuracy(CGRectGetMinX(pad), -170.667, 0.001, @"A 4:3 iPad crops the sides");
+    XCTAssertTrue(CGRectIsEmpty(dm_aspect_fill(CGRectZero, DM_PICTURE_16_9)));
+}
+
+- (void)testPictureBlurFillTakesTheFullViewAndKeepsTheFittedPicture {
+    CGRect bounds = CGRectMake(0, 0, 844, 390);
+    DmLayout fit = dm_layout(bounds, UIEdgeInsetsZero, NO, CGRectNull, DM_PICTURE_16_9);
+    DmLayout blur = dm_layout_picture(fit, bounds, DM_PIC_BLUR, DM_PICTURE_16_9);
+    XCTAssertTrue(CGRectEqualToRect(blur.view, bounds), @"The game view takes the whole screen: the present letterboxes inside it");
+    XCTAssertTrue(CGRectEqualToRect(blur.game, fit.game), @"The picture's rectangle stays the fitted one (the touch mapping's)");
+    XCTAssertTrue(CGRectEqualToRect(blur.controls, bounds), @"The touch controls keep the full view");
+    XCTAssertTrue(CGRectEqualToRect(fit.view, fit.game), @"Fit's view is the picture's rectangle");
+    CGPoint bar = dm_game_touch_point(blur.game, CGPointMake(10, 195));
+    XCTAssertEqualWithAccuracy(bar.x, 0, 0.0001, @"A touch in the blurred bar clamps to the picture's edge");
+    CGRect portrait = CGRectMake(0, 0, 390, 844);
+    DmLayout split = dm_layout(portrait, UIEdgeInsetsMake(59, 0, 34, 0), NO, CGRectNull, DM_PICTURE_16_9);
+    DmLayout splitBlur = dm_layout_picture(split, portrait, DM_PIC_BLUR, DM_PICTURE_16_9);
+    XCTAssertTrue(CGRectEqualToRect(splitBlur.view, split.game), @"A split keeps the fitted view above the controls");
+}
+
+- (void)testPictureJoyConFillTakesTheFullViewAndKeepsTheFittedPicture {
+    CGRect bounds = CGRectMake(0, 0, 844, 390);
+    DmLayout fit = dm_layout(bounds, UIEdgeInsetsZero, NO, CGRectNull, DM_PICTURE_16_9);
+    DmLayout joycon = dm_layout_picture(fit, bounds, DM_PIC_JOYCON, DM_PICTURE_16_9);
+    XCTAssertTrue(CGRectEqualToRect(joycon.view, bounds), @"The game view takes the whole screen: the present draws the red/blue bars inside it");
+    XCTAssertTrue(CGRectEqualToRect(joycon.game, fit.game), @"The picture's rectangle stays the fitted one (the touch mapping's)");
+    XCTAssertTrue(CGRectEqualToRect(joycon.controls, bounds), @"The touch controls keep the full view, above the bars");
+    CGRect portrait = CGRectMake(0, 0, 390, 844);
+    DmLayout split = dm_layout(portrait, UIEdgeInsetsMake(59, 0, 34, 0), NO, CGRectNull, DM_PICTURE_16_9);
+    DmLayout splitJoyCon = dm_layout_picture(split, portrait, DM_PIC_JOYCON, DM_PICTURE_16_9);
+    XCTAssertTrue(CGRectEqualToRect(splitJoyCon.view, split.game), @"A split keeps the fitted view above the controls");
+}
+
+- (void)testPictureFillKeepsPortraitAndTabletopSplitsFitted {
+    CGRect portrait = CGRectMake(0, 0, 390, 844);
+    DmLayout split = dm_layout(portrait, UIEdgeInsetsMake(59, 0, 34, 0), NO, CGRectNull, DM_PICTURE_16_9);
+    DmLayout filled = dm_layout_picture(split, portrait, DM_PIC_FILL, DM_PICTURE_16_9);
+    XCTAssertTrue(filled.separated);
+    XCTAssertTrue(CGRectEqualToRect(filled.game, split.game), @"Portrait keeps the picture fitted above the controls");
+    CGRect landscape = CGRectMake(0, 0, 844, 390);
+    DmLayout tabletop = dm_layout(landscape, UIEdgeInsetsZero, YES, CGRectMake(0, 180, 844, 24), DM_PICTURE_16_9);
+    XCTAssertTrue(tabletop.separated);
+    XCTAssertTrue(CGRectEqualToRect(dm_layout_picture(tabletop, landscape, DM_PIC_FILL, DM_PICTURE_16_9).game, tabletop.game), @"Tabletop keeps the picture fitted in its half");
+}
+
+- (void)testPictureFillTouchesFollowTheCroppedPicture {
+    CGRect bounds = CGRectMake(0, 0, 844, 390);
+    DmLayout layout = dm_layout_picture(dm_layout(bounds, UIEdgeInsetsZero, NO, CGRectNull, DM_PICTURE_16_9), bounds, DM_PIC_FILL, DM_PICTURE_16_9);
+    CGPoint top = dm_game_touch_point(layout.game, CGPointMake(422, 0));
+    XCTAssertEqualWithAccuracy(top.x, 0.5, 0.001);
+    XCTAssertEqualWithAccuracy(top.y, 42.375 / 474.75, 0.001, @"The view's top edge is below the cropped top of the picture");
+    CGPoint bottom = dm_game_touch_point(layout.game, CGPointMake(0, 390));
+    XCTAssertEqualWithAccuracy(bottom.x, 0, 0.001);
+    XCTAssertEqualWithAccuracy(bottom.y, (390 + 42.375) / 474.75, 0.001);
+    CGPoint outside = dm_game_touch_point(layout.game, CGPointMake(-50, 900));
+    XCTAssertEqualWithAccuracy(outside.x, 0, 0.0001);
+    XCTAssertEqualWithAccuracy(outside.y, 0.999, 0.0001);
+
+    UIView *pad = [self padForLayout:layout bounds:bounds];
+    DuoFakeTouch *game = [self touchAt:CGPointMake(300, 150) time:1];
+    [self beginTouches:@[game] onPad:pad];
+    DuoHarnessInput input = duo_harness_input();
+    XCTAssertEqual(input.touch_count, 1, @"A touch on no control goes to the game");
+    XCTAssertEqualWithAccuracy(input.touches[0].x, 300 / 844.0, 0.001);
+    XCTAssertEqualWithAccuracy(input.touches[0].y, (150 + 42.375) / 474.75, 0.001, @"Normalized on the scaled picture, not the view");
+    [self endTouches:@[game] onPad:pad cancelled:NO];
+    XCTAssertEqual(duo_harness_input().touch_count, 0);
+}
+
 - (void)testTallerPictureFillsAScreenOfItsShape {
     // DM_SCREEN_ASPECT=1.43: the game presents 1920x1344, and an unfolded iPhone Duo's landscape view has that shape
     CGFloat tall = 1920.0 / 1344.0;
     CGRect bounds = CGRectMake(0, 0, 1000, 700);
     DmLayout fit = dm_layout(bounds, UIEdgeInsetsZero, NO, CGRectNull, tall);
     XCTAssertTrue(CGRectEqualToRect(fit.game, bounds), @"Fit fills the screen with the picture of its shape: %@", NSStringFromCGRect(fit.game));
+    XCTAssertTrue(CGRectEqualToRect(dm_layout_picture(fit, bounds, DM_PIC_FILL, tall).game, bounds), @"Fill crops nothing");
+    XCTAssertTrue(CGRectEqualToRect(dm_layout_picture(fit, bounds, DM_PIC_JOYCON, tall).view, bounds), @"Joy-Con fill draws no bars around a picture of the screen's shape");
     XCTAssertEqualWithAccuracy(dm_layout(bounds, UIEdgeInsetsZero, NO, CGRectNull, DM_PICTURE_16_9).game.size.height, 562.5, 0.001, @"A 16:9 picture leaves bars");
     CGPoint top = dm_game_touch_point(fit.game, CGPointMake(500, 0));
     XCTAssertEqualWithAccuracy(top.y, 0, 0.0001, @"The view's top edge is the picture's top edge");
@@ -1108,6 +1205,7 @@ static Class DuoHarnessInstallReservedRegionProbe(UIView *view) API_AVAILABLE(io
     XCTAssertTrue(dm_setting_live("DM_OPMODE", NULL) && dm_setting_live("DM_RUMBLE", NULL)
                   && dm_setting_live("DM_AUDIO_MUTE", NULL)
                   && dm_setting_live("DM_SHOW_FPS", NULL) && dm_setting_live("DM_TOUCH_HAPTICS", NULL)
+                  && dm_setting_live("DM_PICTURE_FIT", NULL)
                   && dm_setting_live("DM_VIEWPORT_CUSTOM", NULL) && dm_setting_live("DM_VIEWPORT_SCALE", NULL)
                   && dm_setting_live("DM_VIEWPORT_X", NULL) && dm_setting_live("DM_VIEWPORT_Y", NULL));
     XCTAssertFalse(dm_setting_live("DM_MENU_BUTTON", NULL), @"The gear opens the menu, so the menu cannot offer to hide it");
@@ -1116,6 +1214,18 @@ static Class DuoHarnessInstallReservedRegionProbe(UIView *view) API_AVAILABLE(io
 
     UIView *game = [root valueForKey:@"game"];
     UIView *pad = [root valueForKey:@"pad"];
+    {
+        CGRect b = root.view.bounds;
+        BOOL duo = [[root valueForKey:@"hingeStatus"] integerValue] != 0;
+        DmLayout fit = dm_layout(b, dm_game_safe_insets(b, root.view.safeAreaInsets, duo), [[root valueForKey:@"partiallyOpen"] boolValue], CGRectNull, DM_PICTURE_16_9);
+        dm_setting_live("DM_PICTURE_FIT", "fill"); [root.view layoutIfNeeded];
+        XCTAssertTrue(CGRectEqualToRect(game.frame, dm_layout_picture(fit, b, DM_PIC_FILL, DM_PICTURE_16_9).game), @"Fill applies at once: %@", NSStringFromCGRect(game.frame));
+        dm_setting_live("DM_PICTURE_FIT", "joycon"); [root.view layoutIfNeeded];
+        XCTAssertTrue(CGRectEqualToRect(game.frame, b), @"Joy-Con fill takes the full view: %@", NSStringFromCGRect(game.frame));
+        dm_setting_live("DM_PICTURE_FIT", "fit"); [root.view layoutIfNeeded];
+        XCTAssertTrue(CGRectEqualToRect(game.frame, fit.game), @"and Fit brings the bars back: %@", NSStringFromCGRect(game.frame));
+    }
+
     NSPredicate *touchControlsActive = [NSPredicate predicateWithFormat:@"padOff == NO"];
     XCTNSPredicateExpectation *ready = [[XCTNSPredicateExpectation alloc] initWithPredicate:touchControlsActive object:pad];
     XCTAssertEqual([XCTWaiter waitForExpectations:@[ready] timeout:5.0], XCTWaiterResultCompleted);
@@ -1166,6 +1276,7 @@ static Class DuoHarnessInstallReservedRegionProbe(UIView *view) API_AVAILABLE(io
         dm_setting_live("DM_VIEWPORT_SCALE", "1.00");
         dm_setting_live("DM_VIEWPORT_X", "0");
         dm_setting_live("DM_VIEWPORT_Y", "0");
+        dm_setting_live("DM_PICTURE_FIT", "joycon");
         root.view.frame = originalFrame;
         root.view.autoresizingMask = originalMask;
         [root.view setNeedsLayout];

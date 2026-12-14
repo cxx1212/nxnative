@@ -234,6 +234,7 @@ static int boot_env(void) {
     fprintf(stderr, "boot: game language %s\n", getenv("DM_LANG") ?: "en-US");
     NSString *dm = program_env();
     if (!dm) { romfs_identity_report(doc); fprintf(stderr, "boot: game files not found (Documents/romfs.img, Documents/romfs or <App>/romfs)\n"); dm_session_events_end_boot_failed(); return 0; }
+    setenv("DM_ROOT", doc.fileSystemRepresentation, 0);   // the app's folder (the Mac launcher sets it the same way): the cheats folder is <DM_ROOT>/cheats (hle_cheats.c), the player's Documents/cheats
     setenv("DM_SAVE", [doc stringByAppendingPathComponent:@"save"].fileSystemRepresentation, 0);
     setenv("DM_TEMP", [doc stringByAppendingPathComponent:@"temp"].fileSystemRepresentation, 0);
     setenv("DM_ALBUM_DIR", [doc stringByAppendingPathComponent:@"album"].fileSystemRepresentation, 0);   // local album screenshots (hle_album.c), visible in Files; created lazily on first save
@@ -241,6 +242,8 @@ static int boot_env(void) {
     setenv("DM_SYSTEM_DIR", [doc stringByAppendingPathComponent:@"system"].fileSystemRepresentation, 0);
     setenv("DM_GUEST_FILE_DIR", NSTemporaryDirectory().fileSystemRepresentation, 0);   // DM_GUEST_FILE (hle_svc.c) keeps the guest's memory in files there
     setenv("DM_FONT_DIR", [[res stringByAppendingPathComponent:@"dm"] stringByAppendingPathComponent:@"font"].fileSystemRepresentation, 0);   // Shared-font stand-ins (standard.ttf / nintendo_ext.ttf): iOS lacks the macOS font path
+    NSString *romfs_overlay = [[res stringByAppendingPathComponent:@"dm"] stringByAppendingPathComponent:@"romfs_overlay"];   // RomFS files the build replaces (Super Mario Bros. Wonder's widened Fade layouts): served ahead of the image (hle_fs.c)
+    if ([fm fileExistsAtPath:romfs_overlay]) setenv("DM_ROMFS_OVERLAY", romfs_overlay.fileSystemRepresentation, 0);
     aoc_locate();   // add-on content: Documents/aoc, else <App>/aoc; an empty Documents/aoc explicitly selects no DLC
     NSString *pso = [res stringByAppendingPathComponent:@"pso"];   // the pipeline archive made offline (build_ipa.sh, dm/gfx/tools/pso_offline.py): the shader pairs' bases, which the device then does not build
     if ([fm fileExistsAtPath:pso]) setenv("DM_PSO_BUNDLE", pso.fileSystemRepresentation, 0);

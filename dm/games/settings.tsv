@@ -12,52 +12,61 @@
 #             vi-hdr: main or an NRO imports nn::vi::QueryDisplayHdrStatus, as loader.c dm_game_imports reads them (the game can render HDR itself; HDR's Game's HDR is listed only with it);
 #             vi-res: main or an NRO imports nn::vi::QueryDisplayBufferMaxResolution, or nn::vi::ListDisplays / nn::oe::GetDefaultDisplayResolution on a Switch 2 SDK (spec: Ounce in sdk / subsdk*, as loader.c dm_sdk_ounce reads them);
 #             platform:<ios | mac>: the app's platform (SETTINGS_PLATFORM, ios when unset), for a switch only that platform's front end reads
-#   section   Game, Controls or Performance: a heading on the single settings screen. Rows appear in table order within each section
+#   section   游戏 (Game), 控制 (Controls) or 性能 (Performance): a heading on the single settings screen. Rows appear in table order within each section
 #             Reset to tested defaults clears all launcher choices; values fixed by an env file stay
 #   label, note  the setting's name and the line under it (may be empty; only for a setting with a cost: latency, memory, heat)
 #   meta      optional, key=value pairs separated by ; (settings.py META lists the keys; docs/frontends.md, The settings list, describes them):
 #             level=basic  a setting a front end shows first;  needs=<VAR>=<value>  a sub-setting, drawn only while the row that sets <VAR> has that value
-DM_FPS_TARGET	choice	30=30 fps,40=40 fps?fixups:FRAME_STEP_120,60=60 fps,120=120 fps?DM_GAME_FPS_MAX==120	DM_GAME_FPS_TARGET	DM_GAME_FPS_TARGET!=0	Game	Frame rate		level=basic
-DM_VARIABLE_STEP	toggle	-	0	fixups:FRAME_STEP_VARIABLE	Game	Variable frame rate	Advances the game by the time each frame took. Heavy scenes can run between 30 and 60 fps.	needs=DM_FPS_TARGET=60
-DM_FRAMEGEN	toggle	-	0	gfxapi:nvn	Game	Frame generation	Shows 60 frames a second while the game draws 30 by synthesizing a frame between each two presents. Less work and heat than 60 fps, with more input delay than real 60; fast motion can smear.	needs=DM_FPS_TARGET=30
-DM_DYNAMIC_RESOLUTION	toggle	-	0	fixups:DYNAMIC_RESOLUTION	Game	Dynamic resolution	Lets the game lower its resolution under load. Turn off to keep full resolution for the selected console mode.
-DM_RENDER_SCALE	range	0.5:1.0:0.05	1.0	fixups:RENDER_SCALE	Game	Render scale		level=basic
-DM_OPMODE	choice	1=Docked,0=Handheld	DM_GAME_OPMODE	always	Game	Console mode		level=basic
-DM_DISPLAY_RES	choice	auto=Automatic,720=720p,1080=1080p,1440=1440p,2160=4K	auto	vi-res	Game	TV resolution	Higher renders more pixels: slower and warmer.	needs=DM_OPMODE=1
-DM_PRESENT_UPSCALE	choice	off=Standard,metalfx=MetalFX	off	always	Game	Upscaling	Uses more GPU time and can increase heat.
-DM_UPSCALER	choice	game=Game's own,metalfx=MetalFX	game	DM_GAME_UPSCALER_N!=0	Game	Game's upscaler
-DM_HDR	choice	0=Off,1=BT.2446,2=Game's HDR?vi-hdr	0	always	Game	HDR	Brighter picture on an HDR (EDR) screen. A brighter screen uses more power.
-DM_NVN_ANISO	choice	0=Game default,2=2x,4=4x,8=8x,16=16x	0	platform:mac&gfxapi:nvn	Game	Texture filtering	Sharper ground and walls seen at an angle. 16x costs little on a Mac.
-DM_LANG	choice	languages	build:DM_LANG	languages>1	Game	Game language		level=basic
-DM_AUDIO_MUTE	toggle	-	0	always	Game	Mute sound
-DM_FULLSCREEN	choice	0=Window,1=Fullscreen	0	platform:mac	Game	Display mode		level=basic
-DM_PAUSE_ON_FOCUS_LOSS	toggle	-	0	platform:mac	Game	Pause when the game window loses focus	Suspends the game, graphics, and audio until its window is active again.
-DM_VIEWPORT_CUSTOM	toggle	-	0	platform:ios	Game	Custom viewport	Sizes and moves the landscape picture while keeping its shape and the touch controls in place.
-DM_VIEWPORT_SCALE	range	0.60:1.00:0.05	1.00	platform:ios	Game	Picture size	Relative to Fit, in landscape.	needs=DM_VIEWPORT_CUSTOM=1
-DM_VIEWPORT_X	range	-1.00:1.00:0.25	0	platform:ios	Game	Horizontal position	Negative moves left; positive moves right.	needs=DM_VIEWPORT_CUSTOM=1
-DM_VIEWPORT_Y	range	-1.00:1.00:0.25	0	platform:ios	Game	Vertical position	Negative moves up; positive moves down.	needs=DM_VIEWPORT_CUSTOM=1
-DM_ROTATION	choice	auto=Automatic,landscape=Landscape,portrait=Portrait	auto	platform:ios	Game	Rotation
-DM_SHOW_FPS	toggle	-	build:DM_SHOW_FPS	platform:ios	Game	Frame-rate counter
-DM_TOUCH_HAPTICS	toggle	-	1	platform:ios	Controls	Touch feedback
-DM_MENU_BUTTON	choice	dim=Dimmed,fade=Auto-hide,off=Off	dim	platform:ios	Controls	Menu button
-DM_RUMBLE	toggle	-	1	always	Controls	Game rumble		level=basic
-DM_RUMBLE_GAIN	range	0:16:0.5	1.0	always	Controls	Rumble strength		needs=DM_RUMBLE=1
-DM_RUMBLE_MIN	range	0:0.9:0.05	0	always	Controls	Rumble cutoff
-DM_PAD_PRESS_TO_JOIN	toggle	-	0	always	Controls	Press a button to join
-DM_PAD_LETTERS	toggle	-	0	always	Controls	Buttons by letter
-DM_KBD_PLAYER	choice	default=Shared,separate=Separate,each=Per keyboard	default	platform:mac	Controls	Keyboard mode	Shared: All keyboards and the first controller play as one player. Separate: All keyboards share one separate player, joining on their first mapped key press. Per keyboard: Each physical keyboard joins as its own player on its first mapped key press. Combine with Press a button to join to choose player order across keyboards and controllers. Per keyboard requires macOS Input Monitoring (applied after restarting the app; uses Separate until granted).
-DM_PAD_BACKGROUND	toggle	-	0	platform:mac	Controls	Controllers in the background	Controllers keep playing the game while another window is in front. The keyboard and the mouse still stop.
-DM_STICK_DEADZONE_L	choice	default=Default,0=Off,5=5%,10=10%,15=15%,20=20%,25=25%,30=30%,40=40%,50=50%	default	always	Controls	Left stick dead zone
-DM_STICK_DEADZONE_R	choice	default=Default,0=Off,5=5%,10=10%,15=15%,20=20%,25=25%,30=30%,40=40%,50=50%	default	always	Controls	Right stick dead zone
-DM_SW2	toggle	-	0	always	Controls	Switch 2 controllers	Plays Joy-Con 2 and Pro Controller 2 over Bluetooth: hold Sync on one during the game to pair it (on iPhone and iPad, after each start). The system asks once for Bluetooth access.
-DM_NETWORK	toggle	lan/off	0	always	Controls	LAN play	Finds other players on the same Wi-Fi. For Ethernet, enter peer addresses. The system asks for local network access when this is turned on. If a player does not appear, add their address.	level=basic
-DM_MIC	toggle	-	0	mac-mic	Controls	Microphone	Lets the game hear your microphone. macOS asks for access when you launch with this enabled.	level=basic
-DM_MIC_GAIN	range	1:8:0.5	1	mac-mic	Controls	Microphone gain		needs=DM_MIC=1
-DM_SCREEN_ASPECT	choice	auto=Match screen?platform:ios,1.6=MacBook (16:10)?platform:mac,1.43=iPhone Duo screen (1.43:1),0=16:9 (Switch)	auto|0	fixups:SCREEN_ASPECT	Game	Picture shape	Taller shapes render more pixels and can increase GPU time and heat.
-DM_PRESENT_SNAP	toggle	-	DM_GAME_PRESENT_SNAP	gfxapi:nvn	Performance	Frame buffering	Up to one frame more display latency.
-DM_PSO_MTL4	toggle	-	DM_GAME_PSO_MTL4|1	gfxapi:nvn	Performance	Metal 4 pipelines	Keeps a pipeline archive; uses more memory.
-DM_PSO_PREBUILD	toggle	-	1	gfxapi:nvn	Performance	Pipeline prebuild	The first start waits a few minutes for it, once.	needs=DM_PSO_MTL4=1
-DM_PSO_WARM_MAX	choice	0=No limit,3000=3000,6000=6000,12000=12000,20000=20000,30000=30000	0	gfxapi:nvn	Performance	Startup shader limit	Caps how many shaders prepare before the first frame (your device's list warms first and memory limits still stop prewarm early even with No limit). Lower values save startup time and memory, with more shader compilation during play.
-DM_NVN_ENC_THREAD	toggle	-	1	gfxapi:nvn	Performance	Encode thread
-DM_FPS_HOLD	toggle	on/off	DM_GAME_FPS_HOLD	DM_GAME_FPS_TARGET!=0	Performance	Hold frames when late
-DM_METAL_HUD	toggle	-	0	always	Performance	Performance HUD
+DM_FPS_TARGET	choice	30=30 帧,40=40 帧?fixups:FRAME_STEP_120,60=60 帧,120=120 帧?DM_GAME_FPS_MAX==120	DM_GAME_FPS_TARGET	DM_GAME_FPS_TARGET!=0	游戏	帧率		level=basic
+DM_VARIABLE_STEP	toggle	-	0	fixups:FRAME_STEP_VARIABLE	游戏	可变帧率	按每帧实际耗时推进游戏。重场景可在 30 到 60 帧之间运行。	needs=DM_FPS_TARGET=60
+DM_FRAMEGEN	toggle	-	0	gfxapi:nvn	游戏	插帧	游戏以 30 帧绘制时，在每两次呈现之间合成一帧，显示 60 帧。比真 60 帧更省电、发热更低，但输入延迟比真 60 帧高，快速运动可能拖影。	needs=DM_FPS_TARGET=30
+DM_DYNAMIC_RESOLUTION	toggle	-	0	fixups:DYNAMIC_RESOLUTION	游戏	动态分辨率	让游戏在负载高时自动降低分辨率。关闭则为所选主机模式保持全分辨率。
+DM_RENDER_SCALE	range	0.5:1.0:0.05	1.0	fixups:RENDER_SCALE	游戏	渲染比例	高于 100% 为超采样（仅部分游戏提供），画面更细腻但更耗 GPU 并增加发热。	level=basic
+DM_SMAA	choice	off=关闭,medium=中,high=高	off	gfxapi:nvn	游戏	抗锯齿（SMAA）	会占用更多 GPU 时间，并可能增加发热。
+DM_WIDE_RT	toggle	-	1	fixups:SCREEN_ASPECT	游戏	宽屏渲染目标	把内部渲染目标同步加宽到宽屏尺寸，避免边缘裁剪；关闭后仅靠游戏自身的宽屏尺寸。
+DM_OPMODE	choice	1=底座模式,0=掌机模式	DM_GAME_OPMODE	always	游戏	主机模式		level=basic
+DM_DISPLAY_RES	choice	auto=自动,720=720p,1080=1080p,1440=1440p,2160=4K	auto	vi-res	游戏	电视分辨率	分辨率越高渲染像素越多，越慢、越发热。	needs=DM_OPMODE=1
+DM_PRESENT_UPSCALE	choice	off=标准,metalfx=MetalFX	off	always	游戏	超分辨率	会占用更多 GPU 时间，并可能增加发热。
+DM_UPSCALER	choice	game=游戏自带,metalfx=MetalFX	game	DM_GAME_UPSCALER_N!=0	游戏	游戏内超分
+DM_HDR	choice	0=关闭,1=BT.2446,2=游戏自带 HDR?vi-hdr	0	always	游戏	HDR	在 HDR（EDR）屏幕上画面更亮。屏幕越亮越耗电。
+DM_NVN_ANISO	choice	0=游戏默认,2=2x,4=4x,8=8x,16=16x	0	platform:mac&gfxapi:nvn	游戏	纹理过滤	斜视角下地面和墙面更清晰。16x 在 Mac 上开销很小。
+DM_LANG	choice	languages	build:DM_LANG	languages>1	游戏	游戏语言		level=basic
+DM_AUDIO_MUTE	toggle	-	0	always	游戏	静音
+DM_FULLSCREEN	choice	0=窗口,1=全屏	0	platform:mac	游戏	显示模式		level=basic
+DM_PAUSE_ON_FOCUS_LOSS	toggle	-	0	platform:mac	游戏	窗口失去焦点时暂停	暂停游戏、画面与声音，直到窗口重新激活。
+DM_VIEWPORT_CUSTOM	toggle	-	0	platform:ios	游戏	自定义视口	在保持画面形状与触摸控件位置不变的前提下，缩放并移动横屏画面。
+DM_VIEWPORT_SCALE	range	0.60:1.00:0.05	1.00	platform:ios	游戏	画面大小	相对于黑边（Fit），横屏时。	needs=DM_VIEWPORT_CUSTOM=1
+DM_VIEWPORT_X	range	-1.00:1.00:0.25	0	platform:ios	游戏	水平位置	负数向左，正数向右。	needs=DM_VIEWPORT_CUSTOM=1
+DM_VIEWPORT_Y	range	-1.00:1.00:0.25	0	platform:ios	游戏	垂直位置	负数向上，正数向下。	needs=DM_VIEWPORT_CUSTOM=1
+DM_PICTURE_FIT	choice	joycon=Joy-Con 红蓝,blur=虚化填充,fit=黑边,fill=裁剪填充	joycon	always	游戏	画面填充	画面比例选「匹配屏幕」时，游戏按屏幕比例真宽屏渲染并铺满全屏，本项不生效。16:9 渲染时：Joy-Con 红蓝=左侧霓虹红、右侧霓虹蓝填充，接缝黑色边框，像握着 Switch 手柄；虚化填充=两侧把画面边缘自然延伸填充（主画面像素不变）；黑边=两侧黑边；裁剪填充=放大裁边铺满，边缘的血条、字幕或地图可能被切掉。开启自定义视口时，画面按视口设置缩放移动。操作按钮始终在填充层最上层，不被遮盖。
+DM_ROTATION	choice	auto=自动,landscape=横屏,portrait=竖屏	auto	platform:ios	游戏	旋转
+DM_SHOW_FPS	toggle	-	build:DM_SHOW_FPS	platform:ios	游戏	帧率计数器
+DM_TOUCH_HAPTICS	toggle	-	1	platform:ios	控制	触摸反馈
+DM_MENU_BUTTON	choice	dim=变暗,fade=自动隐藏,off=关闭	dim	platform:ios	控制	菜单按钮
+DM_RUMBLE	toggle	-	1	always	控制	游戏震动		level=basic
+DM_RUMBLE_GAIN	range	0:16:0.5	1.0	always	控制	震动强度		needs=DM_RUMBLE=1
+DM_RUMBLE_MIN	range	0:0.9:0.05	0	always	控制	震动阈值
+DM_PAD_PRESS_TO_JOIN	toggle	-	0	always	控制	按任意键加入
+DM_PAD_LETTERS	toggle	-	0	always	控制	按字母对应按键
+DM_KBD_PLAYER	choice	default=共享,separate=分开,each=每键盘独立	default	platform:mac	控制	键盘模式	共享：所有键盘与第一个手柄作为同一玩家。分开：所有键盘共享一个独立玩家，首次按下映射键时加入。每键盘独立：每个物理键盘在首次按下映射键时作为独立玩家加入。配合「按任意键加入」可在键盘与手柄之间选择玩家顺序。每键盘独立需要 macOS 输入监控权限（重启应用后生效；授权前按「分开」处理）。
+DM_PAD_BACKGROUND	toggle	-	0	platform:mac	控制	后台手柄	其他窗口在前台时手柄仍可继续操作游戏。键盘与鼠标仍会停止。
+DM_STICK_DEADZONE_L	choice	default=默认,0=关闭,5=5%,10=10%,15=15%,20=20%,25=25%,30=30%,40=40%,50=50%	default	always	控制	左摇杆死区
+DM_STICK_DEADZONE_R	choice	default=默认,0=关闭,5=5%,10=10%,15=15%,20=20%,25=25%,30=30%,40=40%,50=50%	default	always	控制	右摇杆死区
+DM_SW2	toggle	-	0	always	控制	Switch 2 手柄	通过蓝牙使用 Joy-Con 2 与 Pro Controller 2：游戏中按住其中一个的 Sync 键配对（在 iPhone 与 iPad 上，每次启动后都要配对）。系统只会询问一次蓝牙权限。
+DM_NETWORK	toggle	lan/off	0	always	控制	局域网联机	查找同一 Wi-Fi 上的其他玩家。使用以太网时请输入对方地址。开启时系统会询问本地网络权限。若玩家未出现，请添加其地址。	level=basic
+DM_MIC	toggle	-	0	mac-mic	控制	麦克风	让游戏听到你的麦克风。开启后启动时 macOS 会询问权限。	level=basic
+DM_MIC_GAIN	range	1:8:0.5	1	mac-mic	控制	麦克风增益		needs=DM_MIC=1
+DM_SCREEN_ASPECT	choice	auto=匹配屏幕?platform:ios,1.6=MacBook (16:10)?platform:mac,1.43=iPhone Duo 屏幕 (1.43:1),0=16:9 (Switch)	auto|0	fixups:SCREEN_ASPECT	游戏	画面比例	更高的画面比例会渲染更多像素，可能增加 GPU 时间和发热。
+DM_CHEAT_SLOT1	toggle	金币获得后变为99/!金币获得后变为99	1	fixups:WONDER_CHEATS	游戏	金币获得后变为99	金手指
+DM_CHEAT_SLOT2	toggle	超级玛丽人头数99/!超级玛丽人头数99	1	fixups:WONDER_CHEATS	游戏	超级玛丽人头数99	金手指
+DM_CHEAT_SLOT3	toggle	受伤后触发闪闪模式/!受伤后触发闪闪模式	1	fixups:WONDER_CHEATS	游戏	受伤后触发闪闪模式	金手指
+DM_CHEAT_SLOT4	toggle	999紫色复活币/!999紫色复活币	1	fixups:WONDER_CHEATS	游戏	999紫色复活币	金手指
+DM_FPS_THERMAL_CAP	toggle	-	1	platform:ios	性能	发热限帧	设备发热或低电量模式时自动把帧率上限降到 30 帧，恢复后自动解除。
+DM_WIDE_FALLBACK	toggle	-	1	platform:ios	性能	宽屏故障回退	宽屏下画面冻结或崩溃时自动退回 16:9 并给出提示，可在启动页重新开启宽屏。
+DM_PRESENT_SNAP	toggle	-	DM_GAME_PRESENT_SNAP	gfxapi:nvn	性能	帧缓冲	最多增加一帧显示延迟。
+DM_PSO_MTL4	toggle	-	DM_GAME_PSO_MTL4|1	gfxapi:nvn	性能	Metal 4 管线	会保留管线库，占用更多内存。
+DM_PSO_PREBUILD	toggle	-	1	gfxapi:nvn	性能	管线预编译	首次启动需等待几分钟，仅一次。	needs=DM_PSO_MTL4=1
+DM_PSO_WARM_MAX	choice	0=无限制,3000=3000,6000=6000,12000=12000,20000=20000,30000=30000	0	gfxapi:nvn	性能	启动着色器上限	限制首帧前预先准备的着色器数量（本机列表优先预热；即使选无限制，内存上限仍可能让预热提前停止）。数值越小启动越快、占内存越少，但游玩中编译着色器越多。
+DM_NVN_ENC_THREAD	toggle	-	1	gfxapi:nvn	性能	编码线程
+DM_FPS_HOLD	toggle	on/off	DM_GAME_FPS_HOLD	DM_GAME_FPS_TARGET!=0	性能	延迟时保持帧
+DM_METAL_HUD	toggle	-	0	always	性能	性能 HUD

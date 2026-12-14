@@ -245,6 +245,12 @@ if FPS_CUTS and TIMING_PAGE - min(0, PATCH_OFF) >= 1 << 32:
 if HAS_FRAME_STEP or LIQUID_SITES or LEVEL5_STARTUP or FPS_CUTS:
     if FAR: IMAGE_SIZE = TIMING_PAGE + 0x4000
     elif PATCH_OFF == TIMING_PAGE: PATCH_OFF += 0x10000
+# A stubs module with no timing-page user may take a widen slot page after the key page (ctx.widen_slots below): the same writable tail page the state page
+# uses, since the patch area is read-only execute and the host writes the slots (Super Mario Bros. Wonder's sdk, whose slot block in the stub area crashed the host's
+# write with SIGBUS). Reserve its room the same way
+HAS_STUBS = BUILD_ID in PATCHES['STUBS'] or bool(STUB_MATCHES) or bool(SHARED_STUB_MATCHES)
+if HAS_STUBS and not (HAS_FRAME_STEP or LIQUID_SITES or LEVEL5_STARTUP or FPS_CUTS) and not FAR and PATCH_OFF == TIMING_PAGE:
+    PATCH_OFF += 0x10000
 ALIAS_APPLIED = [c for c in cuts if c[0] in ALIAS_OFFS]
 assert len(ALIAS_APPLIED) <= 32, f'too many ALIAS_CUTS ({len(ALIAS_APPLIED)} > 32)'
 def check_exefs_conflict(off, length, what):
@@ -1644,6 +1650,10 @@ FS_CAPABILITIES = set()   # capabilities the frame step stubs declare (ctx.capab
 if HAS_FRAME_STEP:
     FS_STATE_OFF = TIMING_PAGE
     assert FS_STATE_OFF % 0x1000 == 0 and (FAR or FS_STATE_OFF + 0x40 <= PATCH_OFF) and not any(IMG[FS_STATE_OFF:]), 'frame step state page'
+WIDEN_SLOTS_OFF = 0
+if HAS_STUBS and not FS_STATE_OFF and not LIQUID_SITES and not LEVEL5_STARTUP and not FPS_CUTS and not FAR:
+    WIDEN_SLOTS_OFF = TIMING_PAGE   # the writable page after the key page (the state page's place, for a module with none): the host writes the wider screen's replacement values there; the patch area is read-only execute
+    assert WIDEN_SLOTS_OFF % 0x1000 == 0 and WIDEN_SLOTS_OFF + 0x18 <= PATCH_OFF and not any(IMG[WIDEN_SLOTS_OFF:WIDEN_SLOTS_OFF + 0x4000]), 'widen slot page'
 # What frame step and stub code (STUBS below) may write: a site whose original bytes match and that holds no rewrite site, the cuts list (<name>.cuts.tsv) that names it, and
 # data addresses read from the original text
 def stub_site(off, orig, what):
@@ -1755,17 +1765,19 @@ if FS_STATE_OFF:   # the build's stubs (FRAME_STEP of its patches.py), or those 
 # A stub's code must hold nothing the rewriter would rewrite (x18, svc, tpidr, exclusive pairs), since it is not scanned.
 # Ori and the Will of the Wisps 1.2.1 serializes the users of Unity's shared constant-buffer table this way (its patches.py)
 STUBS = PATCHES['STUBS']
+WIDEN_SLOTS = 0   # a slot block in the writable page after the key page the host writes the wider screen's replacement values into (Super Mario Bros. Wonder's sdk display sizes); a stub that takes it sets ctx.widen_slots_used
 if BUILD_ID in STUBS:
     use_area(0)
     st = types.SimpleNamespace(here=here, emit=emit, site=lambda off, orig: stub_site(off, orig, 'stub'),
                                put=lambda off, words, why: stub_put(off, words, why, 'stub'),
                                address=lambda off, lo_off=None: stub_address(off, 'stub', lo_off),
                                base=0, others={}, found=None, fps_ready=False, unity_qs=UNITY_FPS.get('qs'), unity_target=UNITY_FPS.get('target'), ue_cvars=UE_CVARS,
-                               state=FS_STATE_OFF, render_scale=RENDER_SCALE, capabilities=FS_CAPABILITIES)
+                               state=FS_STATE_OFF, render_scale=RENDER_SCALE, capabilities=FS_CAPABILITIES, widen_slots=WIDEN_SLOTS_OFF, widen_slots_used=False)
     STUBS[BUILD_ID](st)
     assert FS_STATE_OFF or not (st.render_scale or st.capabilities), 'frame controls require an installed frame step'
     RENDER_SCALE = st.render_scale
     if st.fps_ready: NATIVE_FPS_BLOCKED = False
+    if st.widen_slots_used: WIDEN_SLOTS = st.widen_slots
 elif STUB_MATCHES:
     fps_ready_names = set()
     for rule, base, others, found in STUB_MATCHES:
@@ -1774,19 +1786,23 @@ elif STUB_MATCHES:
                                    put=lambda off, words, why: stub_put(off, words, why + ' [function match]', 'stub'),
                                    address=lambda off, lo_off=None: stub_address(off, 'stub', lo_off),
                                    base=base, others=others, found=found, fps_ready=False, unity_qs=UNITY_FPS.get('qs'), unity_target=UNITY_FPS.get('target'), ue_cvars=UE_CVARS,
-                                   state=FS_STATE_OFF, render_scale=RENDER_SCALE, capabilities=FS_CAPABILITIES)
+                                   state=FS_STATE_OFF, render_scale=RENDER_SCALE, capabilities=FS_CAPABILITIES, widen_slots=WIDEN_SLOTS_OFF, widen_slots_used=False)
         rule['stub'](st)
         assert FS_STATE_OFF or not (st.render_scale or st.capabilities), 'frame controls require an installed frame step'
         RENDER_SCALE = st.render_scale
         if st.fps_ready: fps_ready_names.add(rule['name'])
+        if st.widen_slots_used: WIDEN_SLOTS = st.widen_slots
     if FPS_REQUIRED_STUBS and FPS_REQUIRED_STUBS <= fps_ready_names: NATIVE_FPS_BLOCKED = False
 for rule, base, others, found in SHARED_STUB_MATCHES:
     use_area(base)
     st = types.SimpleNamespace(here=here, emit=emit, site=lambda off, orig: stub_site(off, orig, 'stub'),
                                put=lambda off, words, why: stub_put(off, words, why + ' [function match]', 'stub'),
                                address=lambda off, lo_off=None: stub_address(off, 'stub', lo_off),
-                               base=base, others=others, found=found, fps_ready=False, unity_qs=UNITY_FPS.get('qs'), unity_target=UNITY_FPS.get('target'))
+                               base=base, others=others, found=found, fps_ready=False, unity_qs=UNITY_FPS.get('qs'), unity_target=UNITY_FPS.get('target'),
+                               widen_slots=WIDEN_SLOTS_OFF, widen_slots_used=False)
     rule['stub'](st)
+    if st.widen_slots_used: WIDEN_SLOTS = st.widen_slots
+assert not WIDEN_SLOTS or WIDEN_SLOTS == WIDEN_SLOTS_OFF, 'widen slots taken outside their page'
 if NATIVE_FPS_BLOCKED: print(f'[RED] {NAME}: native frame target disabled: a required timing correction did not match')
 
 # ---- Spin waits (every module) ----
@@ -2177,6 +2193,7 @@ with open(P('fixups.tsv'), 'w') as f:
     if TWO: f.write(f'# BACK_OFF\t{BACK_OFF:#x}\n# BACK_LEN\t{BACK_LEN:#x}\n')   # the back patch area (TWO): its offset in the image, and its length, the last bytes of the file
     for k in KEY_INDEX: f.write(f'# KEY_{k}_IDX\t{KEY_INDEX[k]}\n')
     if FS_STATE_OFF: f.write(f'# FPS_STATE_OFF\t{FS_STATE_OFF:#x}\n')   # frame step state page (FRAME_STEP): the loader writes the target fps there
+    if WIDEN_SLOTS: f.write(f'# WIDEN_SLOTS\t{WIDEN_SLOTS:#x}\n')   # slot block in the writable page after the key page for the wider screen's replacement values (a STUBS module without a state page): the loader writes them there
     if UE_CALLS: f.write(f'# UE_MALLOC_VT\t{UE_VT:#x}\n# UE_MALLOC_SLOT\t{UE_SLOT:#x}\n')   # Unreal's FMallocBinned3 (ue_malloc.py): its vtable and the slot of its name getter, which names the slot layout
     if UE_REGION_CALL is not None: f.write(f'# UE_REGION_RET\t{UE_REGION_CALL + 4:#x}\n')   # Unreal's engine region (ue_region.py): return address of its AllocateAddressRegion call (profile_guess.py unreal_region_sites)
     if FPS_TARGET_PTR is not None: f.write(f'# FPS_TARGET_PTR\t{FPS_TARGET_PTR:#x}\n# FPS_TARGET_FIELD\t{FPS_TARGET_FIELD:#x}\n')   # a target frame rate the game steps by (fps_target.py)

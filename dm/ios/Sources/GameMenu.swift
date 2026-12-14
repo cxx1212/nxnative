@@ -10,22 +10,22 @@ var gameMenuModel: LauncherModel?   // the settings screen's model (Launcher.swi
 enum GameMenuText: Int, CaseIterable {
     case moreSettings, controllerLayout, tap, fixedSetting, screenshot, touchControls
 
-    var english: String {
+    var fallback: String {
         switch self {
-        case .moreSettings: return "More settings on the start screen"
-        case .controllerLayout: return "Controller layout"
-        case .tap: return "Tap"
-        case .fixedSetting: return "Set in env.txt"
-        case .screenshot: return "Take Screenshot"
-        case .touchControls: return "Touch controls"
+        case .moreSettings: return "开始界面有更多设置"
+        case .controllerLayout: return "手柄布局"
+        case .tap: return "点按"
+        case .fixedSetting: return "已在 env.txt 中设置"
+        case .screenshot: return "截图"
+        case .touchControls: return "触摸控制"
         }
     }
 
     static func line(_ label: GameMenuText, in payload: String?) -> String {
         let lines = (payload ?? "").replacingOccurrences(of: "\\n", with: "\n").components(separatedBy: "\n")
-        guard label.rawValue < lines.count else { return label.english }
+        guard label.rawValue < lines.count else { return label.fallback }
         let text = lines[label.rawValue].trimmingCharacters(in: .whitespacesAndNewlines)
-        return text.isEmpty ? label.english : text
+        return text.isEmpty ? label.fallback : text
     }
 
     var text: String { Self.line(self, in: getenv("DM_GAME_MENU_TEXT").flatMap { String(validatingCString: $0) }) }
@@ -39,18 +39,22 @@ public func dmGameMenu() -> UnsafeMutableRawPointer {
 }
 
 private func gameMenuItems() -> [UIMenuElement] {
-    var controls: [UIMenuElement] = []
-    if dm_pad_tap_offered() {
-        let tapOn = dm_pad_tap()
-        controls.append(UIAction(title: GameMenuText.tap.text, state: tapOn ? .on : .off) { _ in dm_pad_tap_set(!tapOn) })
+    let names = ["2D", "3D", GameMenuText.tap.text, "自定义"]
+    let layouts = (0..<4).filter { dm_pad_layout_offered(Int32($0)) }.map { l in
+        UIAction(title: names[l], state: dm_pad_layout() == l ? .on : .off) { _ in dm_pad_layout_set(Int32(l)) }
     }
+    let layout = UIMenu(title: GameMenuText.controllerLayout.text, options: .singleSelection, children: layouts)   // a choice's value shows in its submenu: a subtitle would make each row two lines
+    // The button layout editor and the floating stick it also holds, for a quick change without opening it
+    let editor = UIAction(title: "按钮布局", image: UIImage(systemName: "slider.horizontal.3")) { _ in dm_pad_editor_open() }
+    let floating = UIAction(title: "摇杆浮动", state: dm_pad_stick_float() ? .on : .off) { _ in dm_pad_stick_float_set(!dm_pad_stick_float()) }
+    var controls: [UIMenuElement] = [layout, editor, floating]
     if dm_pad_custom_offered() { controls.append(touchControlsMenu()) }
     var items: [UIMenuElement] = []
     var placed = false
     if let m = gameMenuModel {
         for section in m.sections {
-            var rows: [UIMenuElement] = section == "Controls" ? controls : []
-            if section == "Controls" { placed = true }
+            var rows: [UIMenuElement] = section == "控制" ? controls : []
+            if section == "控制" { placed = true }
             for s in m.rows(in: section) where dm_setting_live(s.env, nil) {
                 if s.kind == "choice" || s.kind == "toggle" {
                     rows.append(gameMenuRow(m, s))
@@ -80,15 +84,15 @@ private func touchControlsMenu() -> UIMenu {
     let scales = [80, 100, 120].map { pct in
         UIAction(title: "\(pct)%", state: curScale == pct ? .on : .off) { _ in dm_pad_scale_set(Int32(pct)) }
     }
-    let size = UIMenu(title: "Size", options: .singleSelection, children: scales)
+    let size = UIMenu(title: "大小", options: .singleSelection, children: scales)
     let curOpacity = dm_pad_opacity()
     let opacities = [25, 50, 75, 100].map { pct in
         UIAction(title: "\(pct)%", state: curOpacity == pct ? .on : .off) { _ in dm_pad_opacity_set(Int32(pct)) }
     }
-    let opacity = UIMenu(title: "Opacity", options: .singleSelection, children: opacities)
+    let opacity = UIMenu(title: "不透明度", options: .singleSelection, children: opacities)
     let swapOn = dm_pad_swap_face()
-    let swap = UIAction(title: "Swap A/B and X/Y", state: swapOn ? .on : .off) { _ in dm_pad_swap_face_set(!swapOn) }
-    let toggles = [(Int32(0), "Left stick"), (Int32(1), "D-pad"), (Int32(2), "Right stick"), (Int32(3), "L3 / R3")].map { id, title in
+    let swap = UIAction(title: "交换 A/B 与 X/Y", state: swapOn ? .on : .off) { _ in dm_pad_swap_face_set(!swapOn) }
+    let toggles = [(Int32(0), "左摇杆"), (Int32(1), "方向键"), (Int32(2), "右摇杆"), (Int32(3), "L3 / R3")].map { id, title in
         let on = dm_pad_control_shown(id)
         return UIAction(title: title, state: on ? .on : .off) { _ in dm_pad_control_set(id, !on) }
     }
@@ -98,7 +102,7 @@ private func touchControlsMenu() -> UIMenu {
     ]
     if dm_pad_custom_changed() {
         groups.append(UIMenu(options: .displayInline, children: [
-            UIAction(title: "Reset", attributes: .destructive) { _ in dm_pad_custom_reset() }
+            UIAction(title: "重置", attributes: .destructive) { _ in dm_pad_custom_reset() }
         ]))
     }
     return UIMenu(title: GameMenuText.touchControls.text, children: groups)

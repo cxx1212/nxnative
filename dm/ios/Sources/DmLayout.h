@@ -5,7 +5,7 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-typedef struct { CGRect game, controls; BOOL separated, topSafeOnly, customPicture; } DmLayout;
+typedef struct { CGRect game, controls, view; BOOL separated, topSafeOnly, customPicture; } DmLayout;   // view: the game view's frame (the picture's rectangle, except bar fill's full bounds and a custom viewport's rectangle)
 
 // Rotation (DM_ROTATION, a launcher and in-game menu setting): auto, landscape or portrait. auto gives `automatic`: every orientation for the view controllers, so the app's own list
 // decides, and for the app (front_ios_app_orientations) its Info.plist list for the device: the phone's two landscapes, the iPad's four. landscape locks the two landscapes, portrait
@@ -31,6 +31,28 @@ static inline CGRect dm_aspect_fit(CGRect b, CGFloat aspect) {
     return CGRectMake(floor(CGRectGetMidX(b) - w / 2), floor(CGRectGetMidY(b) - h / 2), w, h);
 }
 
+// Picture "Fill" (DM_PICTURE_FIT=fill, a launcher and in-game menu setting): the smallest centered rectangle of the picture's shape that covers b. The game's picture keeps
+// its shape, so what lies outside b is cropped, never stretched. Not rounded, so it covers b exactly.
+static inline CGRect dm_aspect_fill(CGRect b, CGFloat aspect) {
+    CGFloat w = b.size.width, h = b.size.height;
+    if (w <= 0 || h <= 0 || aspect <= 0) return CGRectZero;
+    if (w / h > aspect) h = w / aspect; else w = h * aspect;
+    return CGRectMake(CGRectGetMidX(b) - w / 2, CGRectGetMidY(b) - h / 2, w, h);
+}
+
+// What fills the screen around the picture (DM_PICTURE_FIT, a launcher and in-game menu setting): joycon (the
+// default) paints the side bars neon red (left) and neon blue (right) with a black bezel strip at the seam, like a
+// Switch's Joy-Con; blur extends the picture's edges into the bars; fit leaves black bars; fill crops the picture's
+// edges to cover. The present draws joycon and blur (nvn_mtl.m present fill). A picture of the screen's own shape
+// (DM_SCREEN_ASPECT) fills every mode.
+typedef enum { DM_PIC_FIT, DM_PIC_FILL, DM_PIC_BLUR, DM_PIC_JOYCON } DmPicMode;
+static inline DmPicMode dm_picture_mode(const char *_Nullable value) {
+    if (value && !strcmp(value, "fill")) return DM_PIC_FILL;
+    if (value && !strcmp(value, "fit")) return DM_PIC_FIT;
+    if (value && !strcmp(value, "blur")) return DM_PIC_BLUR;
+    return DM_PIC_JOYCON;   // "joycon", and the setting's default
+}
+
 static inline CGRect dm_horizontal_division(CGRect b, CGRect division) {
     if (CGRectIsNull(division) || division.size.width <= division.size.height) return CGRectNull;
     // Preserve zero-height inactive folds and clip regions during display handoff.
@@ -44,7 +66,8 @@ static inline CGRect dm_horizontal_division(CGRect b, CGRect division) {
 }
 
 static inline DmLayout dm_layout(CGRect b, UIEdgeInsets insets, BOOL partiallyOpen, CGRect division, CGFloat aspect) {
-    DmLayout l = { dm_aspect_fit(b, aspect), b, NO, NO, NO };
+    DmLayout l = { dm_aspect_fit(b, aspect), b, CGRectZero, NO, NO, NO };
+    l.view = l.game;
     if (CGRectIsEmpty(b)) return l;
     division = dm_horizontal_division(b, division);
     BOOL portrait = b.size.height > b.size.width;
@@ -56,25 +79,41 @@ static inline DmLayout dm_layout(CGRect b, UIEdgeInsets insets, BOOL partiallyOp
     CGRect lower = CGRectMake(CGRectGetMinX(b), CGRectGetMaxY(division), b.size.width,
                              CGRectGetMaxY(b) - CGRectGetMaxY(division));
     if (upper.size.height <= 0 || CGRectGetMaxY(safe) <= CGRectGetMinY(lower)) return l;
-    l.game = dm_aspect_fit(upper, aspect); l.controls = lower; l.separated = YES;
+    l.game = dm_aspect_fit(upper, aspect); l.view = l.game; l.controls = lower; l.separated = YES;
     return l;
 }
 
 // The picture is on a TV (front_ios.m DmTVSceneDelegate): the controls take the whole view and no touch goes to the game's touch screen (the game is docked there).
-static inline DmLayout dm_layout_pad_only(CGRect b) { return (DmLayout){ CGRectZero, b, NO, NO, NO }; }
+static inline DmLayout dm_layout_pad_only(CGRect b) { return (DmLayout){ CGRectZero, b, CGRectZero, NO, NO, NO }; }
+
+// Fill covers the full view only in the overlay layout (landscape). A portrait or tabletop split keeps the picture fitted in its
+// area above the controls, where cropping a small picture would cost more than the bars. Blur and Joy-Con fill take the full view
+// for the game view (the present letterboxes the picture inside it and fills the bars), while the picture's rectangle
+// (game, the touch mapping's) stays the fitted one.
+static inline DmLayout dm_layout_picture(DmLayout l, CGRect b, DmPicMode mode, CGFloat aspect) {
+    if (!l.separated && !CGRectIsEmpty(b)) {
+        if (mode == DM_PIC_FILL) l.game = l.view = dm_aspect_fill(b, aspect);
+        else if (mode == DM_PIC_BLUR || mode == DM_PIC_JOYCON) l.view = b;
+    }
+    return l;
+}
 
 // Custom landscape viewport (DM_VIEWPORT_CUSTOM): scales the fitted landscape picture to 60–100% and moves it within b by signed
 // fractions of the available travel on each axis (-1 left/top, 0 center, 1 right/bottom), keeping its aspect ratio and the overlay controls in place.
+// The scale is relative to Fit, so a Fill picture is first fitted again (its shape is the game's, so the fitted size is its own).
+// The game view takes the custom rectangle: the present fits the picture inside it, so bar fill no longer extends past it.
 // Portrait, tabletop/fold splits and TV pad-only layouts stay fitted.
 static inline DmLayout dm_layout_custom_picture(DmLayout l, CGRect b, CGFloat scale, CGFloat x, CGFloat y) {
     if (l.separated || b.size.width <= b.size.height || CGRectIsEmpty(l.game)) return l;
     scale = isfinite(scale) ? fmin(fmax(scale, 0.6), 1) : 1;
     x = isfinite(x) ? fmin(fmax(x, -1), 1) : 0;
     y = isfinite(y) ? fmin(fmax(y, -1), 1) : 0;
-    CGFloat w = l.game.size.width * scale, h = l.game.size.height * scale;
+    CGRect fit = dm_aspect_fit(b, l.game.size.width / l.game.size.height);
+    CGFloat w = fit.size.width * scale, h = fit.size.height * scale;
     CGFloat left = CGRectGetMinX(b), top = CGRectGetMinY(b);
     CGFloat freeX = fmax(b.size.width - w, 0), freeY = fmax(b.size.height - h, 0);
     l.game = CGRectMake(left + freeX * (1 + x) / 2, top + freeY * (1 + y) / 2, w, h);
+    l.view = l.game;
     l.customPicture = YES;
     return l;
 }
@@ -85,7 +124,8 @@ static inline BOOL dm_game_touch_begins(DmLayout l, CGPoint p) {
     return !CGRectIsEmpty(l.game) && (!(l.separated || l.customPicture) || CGRectContainsPoint(l.game, p));
 }
 
-// A point in the view as the game's touch screen sees it: normalized on the game rectangle. Clamped to [0, 0.999].
+// A point in the view as the game's touch screen sees it: normalized on the game rectangle, which with Fill is larger than the view,
+// so a touch on the visible part lands where that part of the picture is. Clamped to [0, 0.999].
 static inline CGPoint dm_game_touch_point(CGRect game, CGPoint p) {
     CGFloat w = game.size.width, h = game.size.height;
     if (w <= 0 || h <= 0) return CGPointZero;

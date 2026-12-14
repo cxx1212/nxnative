@@ -144,6 +144,8 @@ enum Symbols {
         "DM_FRAMEGEN": "film.stack",
         "DM_DYNAMIC_RESOLUTION": "square.resize",
         "DM_RENDER_SCALE": "arrow.up.left.and.arrow.down.right",
+        "DM_SMAA": "wand.and.stars",
+        "DM_WIDE_RT": "rectangle.3.group",
         "DM_OPMODE": "console.handheld",
         "DM_DISPLAY_RES": "tv",
         "DM_PRESENT_UPSCALE": "square.arrowtriangle.4.outward",
@@ -158,11 +160,18 @@ enum Symbols {
         "DM_VIEWPORT_SCALE": "arrow.down.right.and.arrow.up.left",
         "DM_VIEWPORT_X": "arrow.left.and.right",
         "DM_VIEWPORT_Y": "arrow.up.and.down",
+        "DM_PICTURE_FIT": "photo.on.rectangle",
         "DM_ROTATION": "rotate.right",
         "DM_SHOW_FPS": "gauge.with.dots.needle.67percent",
         "DM_TOUCH_HAPTICS": "hand.tap",
         "DM_MENU_BUTTON": "gearshape",
         "DM_SCREEN_ASPECT": "aspectratio",
+        "DM_CHEAT_SLOT1": "dollarsign.circle",
+        "DM_CHEAT_SLOT2": "heart.circle",
+        "DM_CHEAT_SLOT3": "star.circle",
+        "DM_CHEAT_SLOT4": "diamond.circle",
+        "DM_FPS_THERMAL_CAP": "thermometer",
+        "DM_WIDE_FALLBACK": "arrow.uturn.backward",
         "DM_RUMBLE": "water.waves",
         "DM_RUMBLE_GAIN": "dial.medium",
         "DM_RUMBLE_MIN": "line.3.horizontal.decrease",
@@ -240,7 +249,7 @@ struct SettingLine: View, Equatable {
     let s: Setting
     let value: String
     let options: [[String]]   // filtered through offeredOptions (iOS 60 Hz / Low Power Mode)
-    let fixedBy: String?      // "Set at launch", "Set by an env file", or nil
+    let fixedBy: String?      // "启动时设置", "由 env 文件设置", or nil
     let handheld: Bool        // the chosen console mode, for the render scale's size in pixels
     let set: (String) -> Void
     @State private var held: Bool?   // kept from slider drag start until end so dragging across the default does not flash Reset
@@ -250,7 +259,7 @@ struct SettingLine: View, Equatable {
         let v = m.values[s.env] ?? s.def
         value = v
         options = offeredOptions(s, current: v)
-        fixedBy = m.fixed.contains(s.env) ? (m.fromLaunch.contains(s.env) ? "Set at launch" : "Set by an env file") : nil
+        fixedBy = m.fixed.contains(s.env) ? (m.fromLaunch.contains(s.env) ? "启动时设置" : "由 env 文件设置") : nil
         handheld = s.base != nil && m.handheld
         set = { [weak m] in m?.values[s.env] = $0 }
     }
@@ -278,26 +287,26 @@ struct SettingLine: View, Equatable {
         switch s.kind {
         case "choice": return options.first { $0[0] == s.def }?[1] ?? s.options?.first { $0[0] == s.def }?[1] ?? s.def
         case "range": return LauncherModel.rangeLabel(s, Double(s.def) ?? 0, handheld: handheld)
-        default: return s.def == s.onValue ? "On" : "Off"
+        default: return s.def == s.onValue ? "开" : "关"
         }
     }
 
     var body: some View {
         HStack(spacing: 12) {
-            RowLabel(icon: Symbols.rows[s.env] ?? "gearshape", changed: changed, changedHelp: "Changed. Tested default: \(defaultLabel)") {
+            RowLabel(icon: Symbols.rows[s.env] ?? "gearshape", changed: changed, changedHelp: "已更改。测试默认值：\(defaultLabel)") {
                 HStack(spacing: 6) {
                     Text(s.label).opacity(fixedBy == nil ? 1 : 0.5)
                     if !s.note.isEmpty { InfoButton(title: s.label, text: s.note) }
                     if changed, resets {
-                        Button("Reset") { set(s.def) }
+                        Button("重置") { set(s.def) }
                             #if os(macOS)
                             .buttonStyle(.link)
-                            .help("Tested default: \(defaultLabel)")
+                            .help("测试默认值：\(defaultLabel)")
                             #else
                             .buttonStyle(.plain).foregroundStyle(.tint)
                             #endif
                             .font(.callout)
-                            .accessibilityLabel("Reset \(s.label) to its tested default, \(defaultLabel)")
+                            .accessibilityLabel("将\(s.label)重置为测试默认值\(defaultLabel)")
                             .transition(.opacity)
                     }
                 }
@@ -390,7 +399,7 @@ struct InfoButton: View {
             .presentationCompactAdaptation(.popover)
         }
         #endif
-        .accessibilityLabel("About \(title)")
+        .accessibilityLabel("关于\(title)")
     }
 }
 
@@ -691,10 +700,10 @@ struct AdvancedNavRow: View {
         Button(action: open) {
             HStack(spacing: 10) {
                 RowSymbol(name: "slider.horizontal.3").foregroundStyle(changed > 0 ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary)).frame(width: 20)
-                Text("Advanced settings")
+                Text("高级设置")
                 Spacer(minLength: 8)
                 if changed > 0 {
-                    Text(changed == 1 ? "1 changed" : "\(changed) changed")
+                    Text("\(changed) 项已更改")
                         .foregroundStyle(.secondary)
                         .contentTransition(.numericText(value: Double(changed)))
                 }
@@ -708,7 +717,7 @@ struct AdvancedNavRow: View {
         }
         .buttonStyle(PressRow())
         .animation(.snappy(duration: 0.2), value: changed)
-        .accessibilityHint("Opens advanced settings")
+        .accessibilityHint("打开高级设置")
     }
 }
 
@@ -768,15 +777,15 @@ struct LanPeersRow: View {
     @State private var text = ""
 
     private var locked: Bool { m.fixed.contains("DM_LAN_PEERS") }
-    private var fixedBy: String? { locked ? (m.fromLaunch.contains("DM_LAN_PEERS") ? "Set at launch" : "Set by an env file") : nil }
+    private var fixedBy: String? { locked ? (m.fromLaunch.contains("DM_LAN_PEERS") ? "启动时设置" : "由 env 文件设置") : nil }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            RowLabel(icon: "person.2", changed: !locked && !text.isEmpty, changedHelp: "Custom LAN peer addresses set") {
+            RowLabel(icon: "person.2", changed: !locked && !text.isEmpty, changedHelp: "已设置自定义局域网地址") {
                 HStack(spacing: 6) {
-                    Text("Players on this network").opacity(locked ? 0.5 : 1)
-                    InfoButton(title: "Players on this network",
-                               text: "Addresses of the other players, separated by commas, when they do not appear on their own. Each must be on this Wi-Fi or Ethernet.")
+                    Text("此网络上的玩家").opacity(locked ? 0.5 : 1)
+                    InfoButton(title: "此网络上的玩家",
+                               text: "其他玩家的地址，以逗号分隔，用于他们没有自动出现时。每个地址都必须在此 Wi-Fi 或以太网内。")
                 }
                 if let fixedBy { Text(fixedBy).font(.footnote).foregroundStyle(.secondary) }
             }
@@ -812,20 +821,20 @@ struct PrewarmManifestRow: View {
             }
             Spacer(minLength: 8)
             if updating { ProgressView().controlSize(.small) }
-            Button("Update") {
+            Button("更新") {
                 updating = true
-                status = "Checking GitHub…"
+                status = "正在检查 GitHub…"
                 PrewarmManifestUpdate.update { result in
                     updating = false
                     switch result {
                     case .updated(let n):
-                        status = "Updated (\(n.formatted()) pipelines). New pipelines prepare on next launch."
+                        status = "已更新（\(n.formatted()) 条管线）。新管线将在下次启动时准备。"
                     case .upToDate(let n):
-                        status = n > 0 ? "Already up to date (\(n.formatted()) pipelines)." : "Already up to date."
+                        status = n > 0 ? "已是最新（\(n.formatted()) 条管线）。" : "已是最新。"
                     case .notFound:
-                        status = "No online prewarm list for this game yet."
+                        status = "该游戏尚无在线预热列表。"
                     case .failed(let message):
-                        status = "Update failed: \(message)"
+                        status = "更新失败：\(message)"
                     }
                 }
             }
@@ -893,10 +902,10 @@ enum EnvFiles {
 
     static func shown(_ path: String) -> String {
         #if os(macOS)
-        if let res = Bundle.main.resourcePath, path.hasPrefix(res + "/") { return "Packed into the app (Contents/Resources" + path.dropFirst(res.count) + ")" }
+        if let res = Bundle.main.resourcePath, path.hasPrefix(res + "/") { return "已打包在应用内（Contents/Resources" + path.dropFirst(res.count) + "）" }
         return path.hasPrefix(NSHomeDirectory() + "/") ? "~" + path.dropFirst(NSHomeDirectory().count) : path
         #else
-        if let res = Bundle.main.resourcePath, path.hasPrefix(res + "/") { return "Packed into the app (dm/env.txt)" }
+        if let res = Bundle.main.resourcePath, path.hasPrefix(res + "/") { return "已打包在应用内（dm/env.txt）" }
         return "Documents/env.txt"
         #endif
     }
@@ -910,7 +919,7 @@ struct AdvancedSettingsContent: View {
     var body: some View {
         let sections = m.sections(basic: false).filter { !m.rows(in: $0, basic: false).isEmpty }
         let showPeers = m.values["DM_NETWORK"] == "lan"
-        let peersInControls = showPeers && sections.contains("Controls")
+        let peersInControls = showPeers && sections.contains("控制")
         let files = EnvFiles.read
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(sections.enumerated()), id: \.element) { i, section in
@@ -918,15 +927,15 @@ struct AdvancedSettingsContent: View {
                 Text(section).font(.headline).padding(.leading, 10).padding(.top, i == 0 ? 4 : 24).padding(.bottom, 8)
                 Box {
                     ForEach(rows) { SettingLine($0, m).equatable() }
-                    if peersInControls && section == "Controls" { LanPeersRow(m: m) }
+                    if peersInControls && section == "控制" { LanPeersRow(m: m) }
                 }
             }
             if showPeers && !peersInControls {
-                Text("Network").font(.headline).padding(.leading, 10).padding(.top, sections.isEmpty ? 4 : 24).padding(.bottom, 8)
+                Text("网络").font(.headline).padding(.leading, 10).padding(.top, sections.isEmpty ? 4 : 24).padding(.bottom, 8)
                 Box { LanPeersRow(m: m) }
             }
             if !files.isEmpty {
-                Text(files.count == 1 ? "Env file" : "Env files").font(.headline).padding(.leading, 10).padding(.top, 24).padding(.bottom, 8)
+                Text("Env 文件").font(.headline).padding(.leading, 10).padding(.top, 24).padding(.bottom, 8)
                 ForEach(Array(files.enumerated()), id: \.offset) { i, file in
                     Box {
                         ForEach(file.lines, id: \.key) { line in
@@ -949,17 +958,17 @@ struct AdvancedSettingsContent: View {
                             #endif
                         #if os(macOS)
                         Spacer(minLength: 8)
-                        Button("Show in Finder") { NSWorkspace.shared.selectFile(file.path, inFileViewerRootedAtPath: "") }.buttonStyle(.link)
+                        Button("在 Finder 中显示") { NSWorkspace.shared.selectFile(file.path, inFileViewerRootedAtPath: "") }.buttonStyle(.link)
                         #endif
                     }
                     .font(.footnote)
                     .padding(.horizontal, 10).padding(.top, 6).padding(.bottom, i == files.count - 1 ? 0 : 12)
                 }
             }
-            Button("Reset to Tested Defaults") { m.reset() }
+            Button("恢复测试默认值") { m.reset() }
                 #if os(macOS)
                 .controlSize(.small)
-                .help("Every setting goes back to what this game was tested with. Your choices are forgotten when you press Play.")
+                .help("所有设置恢复为该游戏测试时使用的值。按下开始游戏后，你的选择将被忘记。")
                 #else
                 .buttonStyle(.bordered)
                 #endif

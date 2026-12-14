@@ -195,6 +195,9 @@ static id<MTL4ArgumentTable> g_present_args;
 enum { PRESENT_UNIFORMS = 16 };   // floats of the present pass's constants (present.metal Crop: crop rectangle, edges, BT.2446 terms, paper white; present_uniforms)
 static id<MTLBuffer> g_present_uv[6];
 static uint64_t g_present_alloc_fence[6];
+enum { EDGE_UNIFORMS = 56 };   // floats of an edge-fill present's constants: the sharp Crop, the half-whole Crop, the Edge parameters (present_edge_uvs)
+static id<MTL4ArgumentTable> g_blur_args;   // edge fill's argument table
+static id<MTLBuffer> g_blur_uv[6];   // edge fill's constants, one per present allocator
 // Under g_pq_mu: per present allocator, the newest ticket its commit feedback reported done on the GPU. present_now resets an allocator only once this reaches the ticket that
 // last used it. g_pq_done is not that: every display-link callback sets it to ticket - 1 (the previous present was committed, not run) and a present that was not submitted sets
 // it to its own ticket. Waiting on g_pq_done, a display-link present never waited here: with three presents in flight, or two after a dropped frame, the allocator was reset
@@ -1465,6 +1468,15 @@ static void mtl_init_once(void) {
         g_present_uv[i] = [g_dev newBufferWithLength:sizeof(float) * PRESENT_UNIFORMS options:MTLResourceStorageModeShared];
         if (!g_present_uv[i]) MDIE("failed to create present UV buffer[%d]", i);
         res_add(g_present_uv[i]);
+    }
+    MTL4ArgumentTableDescriptor *ead = [MTL4ArgumentTableDescriptor new];
+    ead.maxTextureBindCount = 2; ead.maxSamplerStateBindCount = 1; ead.maxBufferBindCount = 2;
+    g_blur_args = [g_dev newArgumentTableWithDescriptor:ead error:&ate];
+    if (!g_blur_args) MDIE("failed to create the present edge argument table: %s", ate.localizedDescription.UTF8String);
+    for (int i = 0; i < 6; i++) {
+        g_blur_uv[i] = [g_dev newBufferWithLength:sizeof(float) * EDGE_UNIFORMS options:MTLResourceStorageModeShared];
+        if (!g_blur_uv[i]) MDIE("failed to create present blur UV buffer[%d]", i);
+        res_add(g_blur_uv[i]);
     }
     g_ev = [g_dev newSharedEvent];
     g_rx_ev = [g_dev newSharedEvent];
@@ -6210,6 +6222,52 @@ static int tex_2d_size_exceeds_limit(const tex_t *t) {
     // Apple10 raised the 2D limit to 32768. Keep the existing bounds for other targets.
     return size > 32768 || t->d.target != NVN_TEXTURE_TARGET_2D || ![g_dev supportsFamily:MTLGPUFamilyApple10];
 }
+// ---------- Wide render targets (DM_WIDE_RT) ----------
+// A game patched for a wider screen (DM_SCREEN_ASPECT: the screen shape wider than 1920, mtl_present_screen) still creates some internal 3D targets at the 16:9 sizes
+// 1920x1080 / 1280x720 from constants the patch did not reach. Drawn into at those sizes and then presented stretched, they squeeze the picture. With DM_WIDE_RT (on by
+// default; DM_WIDE_RT=0 keeps every target at its guest size), a target of exactly one of those sizes that a 3D pass draws into (the pass has a depth attachment, or
+// the target is multisampled) is created wider instead: its storage width scales by screen width / 1920 (1920 -> 2340 and 1280 -> 1560 on a 2340-wide screen), so the
+// game renders the wider picture into it. The decision is per texture serial, taken once at the first 3D pass that binds the target (wide_decide_pass, at rp_begin_ex_:
+// all of a pass's attachments widen together or none does, so colour and depth keep one size), and tex_desc applies it when the host texture is made. Draws into a
+// widened target scale their viewport and scissor x by k = widened width / guest width (g_pass.wk, at the draw's viewport and scissor); sampling the target afterwards
+// needs no change (NVN sampling is by normalised UV, and a shader's texture-size query and gl_FragCoord both see the widened size, so texel fetches addressed from
+// either stay consistent; a fetch addressed from a hard-coded 1920/1280 constant is the residue the game patch is for). Pure-colour 2D targets (no depth, single
+// sample) are exempt: their passes never trigger the decision, so UI and 2D targets keep their guest size and pixel-exact placement. A target that cannot widen
+// (packaged or CPU-written storage, a linear or sparse texture, an image texture, a compressed format, or one already created at its guest size) keeps its guest size
+// and its pass draws unwidened; a widened creation that fails falls back the same way (tex_mtl_resolve). Storage readback of a widened target is skipped by
+// gsb_host_ok (its width check), so the guest storage keeps what it held instead of taking widened rows.
+static uint32_t wide_screen_w(void);   // the screen shape's width when it is wider than 1920, else 0 (at mtl_present_screen)
+static int wide_rt_on(void) {
+    static int v = -1;
+    if (v >= 0) return v;
+    const char *e = getenv("DM_WIDE_RT");
+    v = !(e && (!strcmp(e, "0") || !strcmp(e, "off")));
+    if (e && *e && strcmp(e, "0") && strcmp(e, "off") && strcmp(e, "1") && strcmp(e, "on")) MLOG("[RED] DM_WIDE_RT=%s: 0 or 1; keeping %s", e, v ? "on" : "off");
+    MLOG("wide RT (DM_WIDE_RT): %s", v ? "on, 1920x1080 / 1280x720 targets of 3D passes widen to the screen shape" : "off, every target keeps its guest size");
+    return v;
+}
+static uint32_t wide_target_w(uint32_t gw) { uint32_t sw = wide_screen_w(); return sw ? (uint32_t)llround((double)gw * sw / 1920.0) : gw; }
+static int wide_candidate(const tex_t *t) { return (t->d.width == 1920 && t->d.height == 1080) || (t->d.width == 1280 && t->d.height == 720); }
+enum { WIDE_UNDECIDED = 0, WIDE_YES = 1, WIDE_NO = 2 };
+typedef struct { uint64_t serial; uint32_t wide_w; uint8_t state, logged; } wrt_ent;
+static wrt_ent *g_wrt; static int g_nwrt, g_wrt_cap;
+static pthread_mutex_t g_wrt_mu = PTHREAD_MUTEX_INITIALIZER;
+static wrt_ent *wrt_ent_of(uint64_t serial, int make) {   // under g_wrt_mu
+    for (int i = 0; i < g_nwrt; i++) if (g_wrt[i].serial == serial) return &g_wrt[i];
+    if (!make) return NULL;
+    if (g_nwrt == g_wrt_cap) { int cap = g_wrt_cap ? g_wrt_cap * 2 : 64; wrt_ent *nw = realloc(g_wrt, (size_t)cap * sizeof *nw); if (!nw) return NULL; g_wrt = nw; g_wrt_cap = cap; }
+    wrt_ent *e = &g_wrt[g_nwrt++]; memset(e, 0, sizeof *e); e->serial = serial; return e;
+}
+static int wide_state(uint64_t serial) { pthread_mutex_lock(&g_wrt_mu); wrt_ent *e = wrt_ent_of(serial, 0); int s = e ? e->state : WIDE_UNDECIDED; pthread_mutex_unlock(&g_wrt_mu); return s; }
+static void wide_mark(const tex_t *t, int state) { pthread_mutex_lock(&g_wrt_mu); wrt_ent *e = wrt_ent_of(t->serial, 1); if (e) { e->state = (uint8_t)state; e->wide_w = state == WIDE_YES ? wide_target_w(t->d.width) : 0; } pthread_mutex_unlock(&g_wrt_mu); }
+static int wide_logged(uint64_t serial) { pthread_mutex_lock(&g_wrt_mu); wrt_ent *e = wrt_ent_of(serial, 0); int s = e ? e->logged : 1; pthread_mutex_unlock(&g_wrt_mu); return s; }
+static void wide_log_mark(uint64_t serial) { pthread_mutex_lock(&g_wrt_mu); wrt_ent *e = wrt_ent_of(serial, 1); if (e) e->logged = 1; pthread_mutex_unlock(&g_wrt_mu); }
+// The widened storage width of a texture decided wide, else 0 (tex_desc, and the copy / clear paths that must know)
+static uint32_t wide_width_for(const tex_t *t) {
+    if (!t || !t->serial) return 0;
+    pthread_mutex_lock(&g_wrt_mu); wrt_ent *e = wrt_ent_of(t->serial, 0); uint32_t w = e && e->state == WIDE_YES ? e->wide_w : 0; pthread_mutex_unlock(&g_wrt_mu);
+    return w;
+}
 static MTLTextureDescriptor *tex_desc(const tex_t *t, int packaged) {
     uint32_t pf = 0; uint8_t swz[4];
     if (!nvn_fmt_to_mtl(t->d.format, &pf, swz) || !pf) { RED_ONCE(0, "texture format %#x has no Metal equivalent (first case)", t->d.format); return nil; }
@@ -6241,6 +6299,11 @@ static MTLTextureDescriptor *tex_desc(const tex_t *t, int packaged) {
     // more than 2048 is not made. More levels than the size holds (on NVN the extra ones are 1x1; a mod's 1x1 texture declaring 9, MacNativeGames f864eb0): made with the levels the
     // size holds, and copies to the others are skipped (tex_level_ok). A multisample texture of a sample count the GPU lacks (Apple GPUs have 2 and 4; NVN also 8 and 16), or of
     // one sample, has no Metal form and is not made, as a texture past Metal's size limits (fewer samples would leave shaders that read sample 4 or higher reading past the texture)
+    // A widened render target (wide_decide_pass): its storage is wider than the guest texture (DM_WIDE_RT). Packaged textures never widen (their uploads are laid out
+    // at the guest width), and only the 2D kinds a render pass attaches
+    if (!packaged && (d.textureType == MTLTextureType2D || d.textureType == MTLTextureType2DArray || d.textureType == MTLTextureType2DMultisample || d.textureType == MTLTextureType2DMultisampleArray)) {
+        uint32_t ww = wide_width_for(t); if (ww && ww != d.width) d.width = ww;
+    }
     if (d.depth < 1) d.depth = 1;
     if (d.arrayLength < 1) d.arrayLength = 1;
     if (d.arrayLength > 2048) { RED_ONCE(113, "texture of %lu layers exceeds Metal's 2048: not made (format %#x target %d, first case ser=%llu)", (unsigned long)d.arrayLength, t->d.format, t->d.target, (unsigned long long)t->serial); return nil; }
@@ -10233,7 +10296,13 @@ static void *tex_mtl_resolve(const tex_t *ct, int *in_storage, int retired, id<M
         if (!mt) mt = image_texture(t, d);
         if (mt) tex_meta_set(mt, t, TEX_META_GPU_ONLY, 0);
         if (!mt) { mt = rh_texture(t, d); if (!mt) mt = [g_dev newTextureWithDescriptor:d];
-            if (mt) { res_add(mt); int filled = 0; if (!bcp_up_fill(t, mt)) { filled = tex_init_fill(t, mt); if (!filled) tex_zero_fill(mt); }
+            if (!mt && wide_width_for(t)) {   // the widened storage could not be made (memory): fall back to the guest size, never fail the pass for the widening
+                uint32_t ww = wide_width_for(t); wide_mark(t, WIDE_NO);
+                MLOG("[RED] wide RT: ser=%llu widened texture %ux%u could not be created; falling back to %ux%u", (unsigned long long)t->serial, ww, t->d.height, t->d.width, t->d.height);
+                MTLTextureDescriptor *d2 = tex_desc(t, 0); if (d2) mt = [g_dev newTextureWithDescriptor:d2]; }
+            if (mt) { res_add(mt); int filled = 0;
+                if (wide_width_for(t)) tex_zero_fill(mt);   // a widened target takes no fill from its guest storage (laid out at the guest width); its content is the game's draws
+                else if (!bcp_up_fill(t, mt)) { filled = tex_init_fill(t, mt); if (!filled) tex_zero_fill(mt); }
                 tex_meta_set(mt, t, filled ? TEX_META_INIT_FILL : TEX_META_GPU_ONLY, 0); } }   // a side of a compressed-alias pair takes the other side's bytes (bcp_up_fill)
         if (!mt) { RED_ONCE(2, "failed to create MTLTexture %ux%u format %#x target %d", t->d.width, t->d.height, t->d.format, t->d.target); return NULL; }
     }
@@ -10425,7 +10494,9 @@ static void ts_boundary(void) {   // the end of a segment and the start of the n
 static int enc_open(void) { return g_enc != nil; }
 // Target info of the current render pass: determined once from the attachments at rp_begin and shared by all draws in the pass (pipeline key, depth-stencil, viewport / scissor all depend only on it)
 static struct { uint32_t cfmt[8], dfmt, sfmt, samples; int hd, hs; NSUInteger tw, th; uint64_t serial; int layered;
-    const void *dsrc, *dheap; int dlv, dsl; NSUInteger dw, dh; uint8_t dup_omit; } g_pass;
+    const void *dsrc, *dheap; int dlv, dsl; NSUInteger dw, dh; uint8_t dup_omit; double wk; uint32_t gtw; } g_pass;   // wk / gtw: the widened-target x scale (host pass width / guest pass width gtw; 1 when not widened, DM_WIDE_RT)
+// A guest x coordinate (viewport origin / width, scissor edge) in the open pass's widened pixels
+static inline long wide_sc_x(long x) { return g_pass.wk > 0 && g_pass.wk != 1.0 ? llround((double)x * g_pass.wk) : x; }
 static int g_rp_layered;   // the pass about to open is for a vertex shader that writes the layer (draw → rp_begin_ex)
 // Slice-merged passes (DM_NVN_SLICE_MERGE, on by default; 0 off): consecutive passes that each draw into another layer of one level of the same array or cube texture,
 // with nothing between them but state, uniform updates and draws (no game barrier, clear, copy or dispatch: sm_scan), run as one layered pass. Each draw reaches its layer through a vertex
@@ -10650,7 +10721,7 @@ static int g_geo_omit_colors, g_enc_geo_nocolor;
 // splitting ~250 times a frame. Only the draw path opens such a pass, only from targets of 16 M pixels, and only when the union is at most half of it; a draw whose scissor leaves the area
 // (e.g. past the scan bound), and anything else that needs the pass (rp_begin), ends it first. DM_NVN_RP_AREA=0 turns it off
 static NSUInteger g_rp_aw, g_rp_ah; static void rt_dims(NSUInteger *tw, NSUInteger *th);
-static int rpa_scan(NSUInteger tw, NSUInteger th, NSUInteger *pw, NSUInteger *ph);
+static int rpa_scan(NSUInteger tw, NSUInteger th, double wk, NSUInteger *pw, NSUInteger *ph);   // wk: the pass's widened x scale (g_pass.wk): the scissors it unions are guest coordinates
 static int rpa_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("DM_NVN_RP_AREA"); v = !(e && !strcmp(e, "0")); if (!v) MLOG("DM_NVN_RP_AREA=0: passes on very large targets cover the whole target"); } return v; }
 static int g_rp_whole;   // the pass about to open must cover the whole target (rp_begin)
 static int g_rt_merged;         // The current pass has already been continued (at least one same-target SetRenderTargets was merged in)
@@ -11293,11 +11364,84 @@ static id<MTL4RenderCommandEncoder> rp_begin(void) { if (g_enc && g_rp_aw) rp_en
 static void *rp_begin_ex_(int clear_only);
 static void *rp_begin_ex_ref(int clear_only) { AP_B; void *e = rp_begin_ex_(clear_only); AP_E(1); return e; }
 static void bare_dims(NSUInteger *w, NSUInteger *h);
+// Whether a candidate target may widen (DM_WIDE_RT): a plain GPU render target whose storage the host never reads back at the guest width. *why names the bar
+static int wide_eligible(const tex_t *t, const char **why) {
+    if (t->d.target != NVN_TEXTURE_TARGET_2D && t->d.target != NVN_TEXTURE_TARGET_2D_ARRAY && t->d.target != NVN_TEXTURE_TARGET_2D_MULTISAMPLE && t->d.target != NVN_TEXTURE_TARGET_2D_MULTISAMPLE_ARRAY) { *why = "not a 2D target"; return 0; }
+    if (fmt_compressed(t->d.format)) { *why = "a compressed format"; return 0; }
+    if (t->d.flags & NVN_TEXTURE_FLAGS_IMAGE) { *why = "an image texture (shader writes address texels)"; return 0; }
+    if (t->d.flags & (NVN_TEXTURE_FLAGS_LINEAR | NVN_TEXTURE_FLAGS_LINEAR_RENDER_TARGET)) { *why = "a linear texture (its storage is the guest layout)"; return 0; }
+    if (tex_from_storage(t)) { *why = "its content comes from its storage"; return 0; }
+    if (t->pool && nvn_sparse_pool(t->pool)) { *why = "a sparse texture"; return 0; }
+    return 1;
+}
+// The widening decision for the pass about to open (rp_begin_ex_, before any attachment is made): a 3D pass (a depth attachment, or a multisampled colour target) whose
+// attachments are all one candidate size widens them all, or none when one cannot (colour and depth must keep one size). A pure-colour single-sample pass never
+// triggers it (the 2D exemption). Sticky per serial: a widened target stays widened, and a target already created at its guest size stays so
+static void wide_decide_pass(void) {
+    if (!wide_rt_on() || !wide_screen_w() || !R.has_rt) return;
+    const tex_t *at[9]; int na = 0, mixed = 0, msaa = 0; uint32_t gw = 0, gh = 0;
+    for (int i = 0; i < R.rt.n && i < 8; i++) { const tex_t *t = R.rt.color[i]; if (!t) continue;
+        uint32_t w, h; tex_lsize(t, R.rt.has_cview[i] && R.rt.cview[i].set_levels ? R.rt.cview[i].base_level : 0, &w, &h, NULL);
+        if (!gw) { gw = w; gh = h; } else if (w != gw || h != gh) mixed = 1;
+        at[na++] = t; msaa |= t->d.samples > 1; }
+    if (R.rt.depth) { const tex_t *t = R.rt.depth; uint32_t w, h; tex_lsize(t, R.rt.has_dview && R.rt.dview.set_levels ? R.rt.dview.base_level : 0, &w, &h, NULL);
+        if (!gw) { gw = w; gh = h; } else if (w != gw || h != gh) mixed = 1;
+        at[na++] = t; }
+    if (!na || !((gw == 1920 && gh == 1080) || (gw == 1280 && gh == 720))) return;
+    if (!R.rt.depth && !msaa) return;   // a pure-colour 2D pass: exempt
+    if (mixed) { static int once; if (!once++) MLOG("wide RT: a 3D pass with mixed attachment sizes (pass %ux%u) is not widened (first case pass %llu)", gw, gh, (unsigned long long)g_stat_pass + 1); return; }
+    const tex_t *block = NULL; const char *why = NULL;
+    for (int i = 0; i < na && !block; i++) { const tex_t *t = at[i]; int st = wide_state(t->serial);
+        if (st == WIDE_YES) continue;
+        if (st == WIDE_NO) { block = t; why = "decided against at an earlier pass"; break; }
+        if (!wide_eligible(t, &why)) { wide_mark(t, WIDE_NO); block = t; break; }
+        id<MTLTexture> made = tex_made(t);
+        if (made) { id<MTLTexture> root = made; while (root.parentTexture) root = root.parentTexture;
+            if ((uint32_t)root.width == wide_target_w(t->d.width)) { wide_mark(t, WIDE_YES); continue; }
+            wide_mark(t, WIDE_NO); block = t; why = "created at its guest size before a 3D pass"; } }
+    if (block) { if (!wide_logged(block->serial)) { wide_log_mark(block->serial);
+        MLOG("wide RT: ser=%llu %ux%u not widened (%s); its passes keep the guest size", (unsigned long long)block->serial, block->d.width, block->d.height, why); } return; }
+    for (int i = 0; i < na; i++) if (wide_state(at[i]->serial) != WIDE_YES) { wide_mark(at[i], WIDE_YES);
+        MLOG("wide RT: ser=%llu %ux%u -> %ux%u (format %#x, %s; DM_WIDE_RT=0 disables)", (unsigned long long)at[i]->serial, at[i]->d.width, at[i]->d.height,
+             wide_target_w(at[i]->d.width), at[i]->d.height, at[i]->d.format, R.rt.depth ? "3D pass with depth" : "MSAA pass"); }
+}
+// A full-level copy (or a multisample resolve) out of a widened target widens its destination too, before the copy makes it: post chains fed by copies keep the widened
+// size instead of being created at the guest size by the copy and then refusing to widen at their first 3D pass (copy_t2t_enc)
+static void wide_decide_copy(const tex_t *src, const tex_t *dst, const p_copy_t2t *c) {
+    if (!wide_rt_on() || !wide_screen_w() || !src || !dst) return;
+    if (wide_state(src->serial) != WIDE_YES || wide_state(dst->serial) != WIDE_UNDECIDED) return;
+    uint32_t sw, sh, dw, dh;
+    tex_lsize(src, c->has_sv && c->sv.set_levels ? c->sv.base_level : 0, &sw, &sh, NULL);
+    tex_lsize(dst, c->has_dv && c->dv.set_levels ? c->dv.base_level : 0, &dw, &dh, NULL);
+    int full = !c->sr.xoffset && !c->sr.yoffset && (uint32_t)c->sr.width == sw && (uint32_t)c->sr.height == sh
+            && !c->dr.xoffset && !c->dr.yoffset && (uint32_t)c->dr.width == dw && (uint32_t)c->dr.height == dh;
+    if (!full && !(c->flags & DM_COPY_RESOLVE)) return;
+    const char *why = NULL;
+    if (!wide_candidate(dst) || !wide_eligible(dst, &why) || tex_made(dst)) return;
+    wide_mark(dst, WIDE_YES);
+    MLOG("wide RT: ser=%llu %ux%u -> %ux%u (format %#x, %s of widened ser=%llu; DM_WIDE_RT=0 disables)", (unsigned long long)dst->serial, dst->d.width, dst->d.height,
+         wide_target_w(dst->d.width), dst->d.height, dst->d.format, (c->flags & DM_COPY_RESOLVE) ? "resolve target" : "copy target", (unsigned long long)src->serial);
+}
+// A texture's x scale at a level: its host width over its guest width (1 when not widened)
+static double wide_k_tex(const tex_t *t, id<MTLTexture> mt, unsigned lv) {
+    if (!t || !mt) return 1.0;
+    uint32_t gw, gh; tex_lsize(t, lv, &gw, &gh, NULL);
+    id<MTLTexture> root = mt; unsigned rl = lv;
+    while (root.parentTexture) { rl += (unsigned)root.parentRelativeLevel; root = root.parentTexture; }
+    return gw ? (double)MAX(root.width >> rl, 1ul) / gw : 1.0;
+}
+static void wide_scale_region(NVNcopyRegion *r, double k) {
+    if (k == 1.0) return;
+    long x0 = llround((double)r->xoffset * k), x1 = llround((double)(r->xoffset + r->width) * k);
+    r->xoffset = (int)x0; r->width = (int)(x1 - x0);
+}
 static void *rp_begin_ex_(int clear_only) {
     if (g_enc) return (__bridge void *)g_enc;
     if (g_nlc && !g_lc_landing) lc_take_rt();   // waiting lazy clears: this pass's load actions, or landed before it when overlapping (see lc_take_rt)
     g_enc_mode = clear_only; g_enc_geo_nocolor = g_geo_omit_colors; g_pass_swrite = g_pass_swst = g_pass_vbar = g_pass_order = g_pass_late_res = g_pass_vdraws = 0; g_rt_sub = 0; g_sm_pass = 0; g_fsp_pass = 0;
     if (!R.has_rt) { RED_ONCE(3, "no render target set before the draw"); return NULL; }
+    wide_decide_pass();   // widened targets (DM_WIDE_RT): decided before any attachment below is made, so tex_desc creates them at the widened width
+    double rp_wk = 1.0; uint32_t rp_gtw = 0;   // the pass's widened x scale and guest width, from the attachments once attached (g_pass.wk)
     uint8_t dup_prefer = R.dup_prefer;
     if (clear_only == 1) { dup_prefer = 0; for (int i = 0; i < R.rt.n && i < 8; i++) if (R.clear_c[i]) dup_prefer |= (uint8_t)(1u << i); }
     uint8_t dup_omit = rt_dup_omit(&R.rt, dup_prefer);
@@ -11403,6 +11547,16 @@ static void *rp_begin_ex_(int clear_only) {
             pd.stencilAttachment.clearStencil = R.cs; pd.stencilAttachment.storeAction = MTLStoreActionStore;
         }
         any |= t && (depth || stencil);
+    }
+    {   // The pass's widened x scale: its host width (pass_dims, the smallest attachment) over its guest width (the smallest guest attachment at its level). 1 unless an
+        // attachment widened, in which case every attachment of the pass widened with it (wide_decide_pass) and the draws' viewports and scissors scale by it
+        NSUInteger pw, ph; pass_dims(pd, (NSUInteger)R.rt.n, &pw, &ph);
+        uint32_t gw = 0, gh = 0;
+        for (int i = 0; i < R.rt.n && i < 8; i++) { if (!pd.colorAttachments[i].texture || !R.rt.color[i]) continue;
+            uint32_t w, h; tex_lsize(R.rt.color[i], (unsigned)pd.colorAttachments[i].level, &w, &h, NULL); gw = gw ? MIN(gw, w) : w; gh = gh ? MIN(gh, h) : h; }
+        if (pd.depthAttachment.texture && R.rt.depth) { uint32_t w, h; tex_lsize(R.rt.depth, (unsigned)pd.depthAttachment.level, &w, &h, NULL); gw = gw ? MIN(gw, w) : w; gh = gh ? MIN(gh, h) : h; }
+        else if (pd.stencilAttachment.texture && R.rt.depth) { uint32_t w, h; tex_lsize(R.rt.depth, (unsigned)pd.stencilAttachment.level, &w, &h, NULL); gw = gw ? MIN(gw, w) : w; gh = gh ? MIN(gh, h) : h; }
+        if (gw && pw) { rp_wk = (double)pw / gw; rp_gtw = gw; }
     }
     // No target set at all (Tears of the Kingdom: an agl fragment shader that only stores to a storage buffer draws one triangle into a 1x1 viewport with zero render targets; the game copies the result
     // from the buffer afterwards): an attachment-less pass covering the viewport, else the scissor. A target that is set but cannot be attached still skips the pass below
@@ -11556,12 +11710,14 @@ static void *rp_begin_ex_(int clear_only) {
            R.rt.has_dview && R.rt.dview.set_format ? R.rt.dview.format : 0, g_pass.dfmt, g_pass.sfmt, g_pass.hd, g_pass.hs, clear_only);
         if (dt || stt) g_pass.samples = (uint32_t)(dt ? dt : stt).sampleCount;
         pass_dims(pd, (NSUInteger)R.rt.n, &g_pass.tw, &g_pass.th);
+        g_pass.wk = rp_wk; g_pass.gtw = rp_gtw;
+        if (rp_wk != 1.0) { static int once; if (!once++) MLOG("wide RT: pass %llu draws %u guest pixels wide into %lu (viewport / scissor x scale %.4f; DM_WIDE_RT=0 disables)", (unsigned long long)g_stat_pass + 1, rp_gtw, (unsigned long)g_pass.tw, rp_wk); }
         g_enc_pso = nil; g_enc_dss = nil; g_ed.ok = ED_DBND; g_ed.dbnd[0] = 0; g_ed.dbnd[1] = 1; g_ed_dirty = ED_ALL_DYN;   // the new encoder starts with the depth bounds test off
         g_pass_fb_bar = g_fb_bar; g_rt_sub_ever = 0;
     }
     if (rpa_ok && g_pass.tw * g_pass.th >= (1u << 24)) {
         NSUInteger w = 0, h = 0;
-        if (rpa_scan(g_pass.tw, g_pass.th, &w, &h)) { pd.renderTargetWidth = w; pd.renderTargetHeight = h; g_rp_aw = w; g_rp_ah = h; }
+        if (rpa_scan(g_pass.tw, g_pass.th, rp_wk, &w, &h)) { pd.renderTargetWidth = w; pd.renderTargetHeight = h; g_rp_aw = w; g_rp_ah = h; }
     }
     if (g_vis_on) {
         // Slots used up (one submission exceeds VIS_SLOTS counting passes): continue in a new overflow buffer. A ring buffer must not be retired (it is still used in rotation, and retiring removes it from the residency set); only a previous overflow buffer is
@@ -11623,6 +11779,7 @@ static int scissor_full(const tex_t *t, const view_t *v, int has_v) {
 static void fb_snap_invalidate(uint64_t ser);
 static int clear_rect_zero(int i) {
     const tex_t *t = R.rt.color[i]; id<MTLTexture> mt = tex_mtl_replay(t); if (!mt) return 0;
+    if (wide_width_for(t)) return 0;   // a widened target (DM_WIDE_RT): the guest scissor does not map onto its rows; the pass clear covers the widened width
     MTLTextureType tt = mt.textureType;
     if (tt == MTLTextureType2DMultisample || tt == MTLTextureType2DMultisampleArray || tt == MTLTextureType3D || tt == MTLTextureTypeTextureBuffer) return 0;
     size_t bpp = mtl_pf_bytes(mt.pixelFormat); if (!bpp) return 0;
@@ -26890,11 +27047,13 @@ static void fsm_attach(MTL4RenderPassDescriptor *pd) {
 static int fsm_encode(id<MTL4RenderCommandEncoder> en, NvProg *pr, const p_draw *dw, const p_draw_idx *di) {
     NSUInteger tw = g_pass.tw, th = g_pass.th;
     MTLViewport v = S.has_vp ? (MTLViewport){S.vp[0][0], S.vp[0][1], S.vp[0][2], S.vp[0][3], S.dr[0], S.dr[1]} : (MTLViewport){0, 0, tw, th, 0, 1};
+    if (g_pass.wk != 1.0 && S.has_vp) { v.originX *= g_pass.wk; v.width *= g_pass.wk; }   // a widened target (DM_WIDE_RT), as in draw_
     if (vp_origin_ll()) { v.originY += v.height; v.height = -v.height; }
     { uint32_t sw; memcpy(&sw, S.vp_sw[0], 4); if (sw == 0x100) { v.originY += v.height; v.height = -v.height; } else if (sw) return 0; }
     MTLScissorRect sc = {0, 0, tw, th};
     if (R.has_sc && !S.rast_discard) {
         long x0 = R.sc.x < 0 ? 0 : R.sc.x, y0 = R.sc.y <= 0 ? 0 : R.sc.y, x1 = (long)R.sc.x + R.sc.w, y1 = (long)R.sc.y + R.sc.h;
+        x0 = wide_sc_x(x0); x1 = wide_sc_x(x1);
         if (x1 > (long)tw) x1 = (long)tw; if (y1 > (long)th) y1 = (long)th;
         if (x1 <= x0 || y1 <= y0) return 0;
         sc = (MTLScissorRect){(NSUInteger)x0, (NSUInteger)y0, (NSUInteger)(x1 - x0), (NSUInteger)(y1 - y0)};
@@ -28815,6 +28974,7 @@ static void draw_body(const p_draw *dw, const p_draw_idx *di) {
             // Viewport / scissor (clamped within the target size)
             if (ed_need & ED_VP) {
                 MTLViewport v = S.has_vp ? (MTLViewport){S.vp[0][0], S.vp[0][1], S.vp[0][2], S.vp[0][3], S.dr[0], S.dr[1]} : (MTLViewport){0, 0, tw, th, 0, 1};
+                if (g_pass.wk != 1.0 && S.has_vp) { v.originX *= g_pass.wk; v.width *= g_pass.wk; }   // a widened target (DM_WIDE_RT): the guest viewport's x spans the widened width (the implicit one is already the pass's)
                 if (vp_oll) { v.originY += v.height; v.height = -v.height; }   // the viewport command's recording device origin
                 // Viewport swizzle: NEGATIVE_Y negates clip y, the same as the viewport flipped about its centre; facing is decided after it on the GPU as in Metal, so the winding stays.
                 // Other swizzles (axis exchanges, negated x / z / w) are no viewport change and are drawn unswizzled
@@ -28828,6 +28988,7 @@ static void draw_body(const p_draw *dw, const p_draw_idx *di) {
                 MTLScissorRect sc = {0, 0, tw, th};
                 if (R.has_sc && !S.rast_discard) {   // raster state cannot suppress vertex storage writes
                     long x0 = R.sc.x < 0 ? 0 : R.sc.x, y0 = R.sc.y <= 0 ? 0 : R.sc.y, x1 = (long)R.sc.x + R.sc.w, y1 = (long)R.sc.y + R.sc.h;
+                    x0 = wide_sc_x(x0); x1 = wide_sc_x(x1);   // a widened target (DM_WIDE_RT): the scissor's x edges in widened pixels
                     if (x1 > (long)tw) x1 = tw; if (y1 > (long)th) y1 = th;
                     if (x1 <= x0 || y1 <= y0) { PD("Z %llu draw skipped: empty scissor (%d,%d %dx%d, target %lux%lu)", g_stat_pass, R.sc.x, R.sc.y, R.sc.w, R.sc.h, (unsigned long)tw, (unsigned long)th); return; }
                     sc = (MTLScissorRect){(NSUInteger)x0, (NSUInteger)y0, (NSUInteger)(x1 - x0), (NSUInteger)(y1 - y0)};
@@ -29618,6 +29779,25 @@ void mtl_read_texels(const tex_t *t, unsigned level, unsigned layer0, const NVNc
     mtl_finish_gpu_at(WS_READTEX);
     int rgb3 = rgb3_comp_bytes(t->d.format);
     size_t mwb = rgb3 ? (size_t)r->width * (size_t)rgb3 * 4u : wb;
+    double wk = wide_k_tex(t, mt, level);
+    if (wk != 1.0 && bw == 1 && bh == 1 && !rgb3) {   // a widened target (DM_WIDE_RT): read its widened texels and resample each row to the guest width (nearest)
+        long sx0 = llround((double)r->xoffset * wk), sx1 = llround((double)(r->xoffset + r->width) * wk);
+        NSUInteger swd = (NSUInteger)MAX(sx1 - sx0, 1);
+        size_t swb = (size_t)swd * bpb;
+        id<MTLBuffer> sbuf = [g_dev newBufferWithLength:swb * hb * nz options:MTLResourceStorageModeShared];
+        if (sbuf) {
+            id<MTLCommandBuffer> cb = q_cb(); id<MTLBlitCommandEncoder> b = enc_b_begin(cb);
+            for (int z = 0; z < nz; z++)
+                [b copyFromTexture:mt sourceSlice:is3d ? 0 : layer0 + r->zoffset + z sourceLevel:level sourceOrigin:MTLOriginMake((NSUInteger)sx0, r->yoffset, is3d ? r->zoffset + z : 0)
+                        sourceSize:MTLSizeMake(swd, r->height, 1) toBuffer:sbuf destinationOffset:z * swb * hb destinationBytesPerRow:swb destinationBytesPerImage:swb * hb];
+            enc_b_end(b); [cb commit]; [cb waitUntilCompleted];
+            for (int z = 0; z < nz; z++) for (size_t y = 0; y < hb; y++) { const uint8_t *sr_ = (uint8_t *)sbuf.contents + z * swb * hb + y * swb; uint8_t *dr_ = dst + z * img + y * row;
+                for (int x = 0; x < r->width; x++) { long sx = llround(((double)(r->xoffset + x) + 0.5) * wk - 0.5) - sx0; if (sx < 0) sx = 0; if (sx >= (long)swd) sx = (long)swd - 1; memcpy(dr_ + (size_t)x * bpb, sr_ + (size_t)sx * bpb, bpb); } }
+            int shift = rb_copy_shift(t, mt); if (shift) rb_swap_rows(dst, wb, hb, (size_t)nz, row, img, shift);   // into the guest's order
+            static int once; if (!once++) MLOG("ReadTexels of a widened target ser=%llu: %dx%d read from its %lu-wide storage, resampled to the guest width", (unsigned long long)t->serial, r->width, r->height, (unsigned long)mt.width);
+            return;
+        }
+    } else if (wk != 1.0) RED_ONCE(181, "ReadTexels of a widened target ser=%llu with %dx%d blocks%s: read at guest coordinates (DM_WIDE_RT)", (unsigned long long)t->serial, bw, bh, rgb3 ? ", rgb3" : "");
     id<MTLBuffer> buf = [g_dev newBufferWithLength:mwb * hb * nz options:MTLResourceStorageModeShared];
     id<MTLCommandBuffer> cb = q_cb(); id<MTLBlitCommandEncoder> b = enc_b_begin(cb);
     for (int z = 0; z < nz; z++)
@@ -29872,6 +30052,7 @@ static int copy_t2t_draw(id<MTLTexture> s, id<MTLTexture> d, unsigned sl, unsign
 static void draw_tex(const p_draw_tex *c) {
     static NSMutableDictionary<NSNumber *, id<MTLRenderPipelineState>> *pso; static id<MTLFunction> vf, ff; static id<MTL4ArgumentTable> at; static int failed;
     if (failed || g_rc_skip || !R.has_rt) return;
+    wide_decide_pass();   // its targets widen as a pass's would (DM_WIDE_RT), before they are made below
     float dw = c->d.x1 - c->d.x0, dh = c->d.y1 - c->d.y0;
     if (dw == 0 || dh == 0) return;
     if (!pso) {
@@ -29914,9 +30095,11 @@ static void draw_tex(const p_draw_tex *c) {
             pso[pk] = ps;
         }
         NSUInteger tw = MAX(d.width >> lv, 1ul), th = MAX(d.height >> lv, 1ul);
+        double kd = wide_k_tex(rt, d, (unsigned)lv), ks = has_src_t ? wide_k_tex(&src_t, t, 0) : 1.0;   // widened targets / sources (DM_WIDE_RT): guest x in host texels
         // the destination rectangle (either corner order) within the target and the scissor
         double x0 = MIN(c->d.x0, c->d.x1), x1 = MAX(c->d.x0, c->d.x1), y0 = MIN(c->d.y0, c->d.y1), y1 = MAX(c->d.y0, c->d.y1);
         if (R.has_sc) { x0 = MAX(x0, (double)R.sc.x); y0 = MAX(y0, (double)R.sc.y); x1 = MIN(x1, (double)R.sc.x + R.sc.w); y1 = MIN(y1, (double)R.sc.y + R.sc.h); }
+        x0 *= kd; x1 *= kd;
         x0 = MAX(x0, 0.0); y0 = MAX(y0, 0.0); x1 = MIN(x1, (double)tw); y1 = MIN(y1, (double)th);
         NSUInteger sx = (NSUInteger)ceil(x0 - 0.5), sy = (NSUInteger)ceil(y0 - 0.5), ex = (NSUInteger)ceil(x1 - 0.5), ey = (NSUInteger)ceil(y1 - 0.5);   // pixels whose centres are inside
         if (ex <= sx || ey <= sy) continue;
@@ -29925,8 +30108,8 @@ static void draw_tex(const p_draw_tex *c) {
         id<MTLBuffer> pb; size_t po = arena_alloc(32, &pb);
         if (!pb) { RED_ONCE(127, "DrawTexture: no argument block"); return; }
         float *q = (float *)((uint8_t *)pb.contents + po);
-        q[0] = c->d.x0; q[1] = c->d.y0; q[2] = (c->s.x1 - c->s.x0) / dw; q[3] = (c->s.y1 - c->s.y0) / dh;
-        q[4] = c->s.x0; q[5] = c->s.y0; q[6] = (float)t.width; q[7] = (float)t.height;
+        q[0] = (float)(c->d.x0 * kd); q[1] = c->d.y0; q[2] = (float)((c->s.x1 - c->s.x0) / dw * ks / kd); q[3] = (c->s.y1 - c->s.y0) / dh;   // widened x scales (kd, ks above)
+        q[4] = (float)(c->s.x0 * ks); q[5] = c->s.y0; q[6] = (float)t.width; q[7] = (float)t.height;
         MTL4RenderPassDescriptor *rp = [MTL4RenderPassDescriptor new]; MTLRenderPassColorAttachmentDescriptor *a = rp.colorAttachments[0];
         a.texture = d; a.level = lv; a.slice = sl; a.loadAction = fam_is_valid(d) ? MTLLoadActionLoad : MTLLoadActionClear; a.clearColor = MTLClearColorMake(0, 0, 0, 0); a.storeAction = MTLStoreActionStore;
         if (g_blit) { enc_b_end(g_blit); g_blit = nil; }   // (a fill or the previous target's copies, above)
@@ -30867,8 +31050,14 @@ static id<MTLTexture> copy_t2t_enc(const p_copy_t2t *c) {
     }
     if (__builtin_expect(g_nrtmd != 0, 0) && rtmd_overlaps_tex(c->dst)) rt_mirror_drain();
     if (bc_alias_copy(c, s, sl, sz0, dl, dz0)) return nil;   // the destination aliases a compressed texture: the bytes go there, and the alias's own texture is not made (see bc_alias_copy)
+    wide_decide_copy(c->src, c->dst, c);   // a widened source widens a full-level copy's destination before the copy creates it (DM_WIDE_RT)
     id<MTLTexture> d = tex_mtl_all(c->dst); sparse_gpu_wrote(c->dst); tu_wrote(d);
     if (!d || !tex_level_ok(d, dl, "texture copy destination")) return nil;
+    p_copy_t2t c2;   // the copy with its regions in widened pixels, when either side widened (DM_WIDE_RT): every path below then works in host texels
+    { double ks = wide_k_tex(c->src, s, sl), kd = wide_k_tex(c->dst, d, dl);
+      if (ks != 1.0 || kd != 1.0) { c2 = *c; wide_scale_region(&c2.sr, ks); wide_scale_region(&c2.dr, kd);
+          if (ks == kd && c->sr.width == c->dr.width) c2.dr.width = c2.sr.width;   // one scaled width for both: a blit copies equal regions
+          c = &c2; } }
     { tex_t pair; bcp_before(c->dst, d, &pair); }   // a side of a compressed-alias pair: filled first, the copied region goes into its other side after (copy_t2t)
     int fam_full_d = (c->flags & DM_COPY_RESOLVE)
         ? (MAX(s.width >> sl, 1ul) >= MAX(d.width >> dl, 1ul) && MAX(s.height >> sl, 1ul) >= MAX(d.height >> dl, 1ul))
@@ -30940,10 +31129,14 @@ static id<MTLTexture> copy_t2t_enc(const p_copy_t2t *c) {
         if (depth) rp.depthAttachment.depthResolveFilter = MTLMultisampleDepthResolveFilterSample0;
         enc_r_end(enc_r_begin(rp));
         if (rdst != d) {
-            enc_b_copy_texture(blit(), rdst, 0, 0, MTLOriginMake(0, 0, 0), MTLSizeMake(MIN(sw, dw), MIN(sh, dh), 1), d, dz0, dl, MTLOriginMake(0, 0, 0));
-            static int once; if (!once++) MLOG("multisample downsample with different sizes: %lux%lu %lu samples format %lu → %lux%lu (copied %lux%lu corner)",
+            // A widened source resolving into an unwidened destination (DM_WIDE_RT: the destination could not widen) scales the whole picture down; the corner copy
+            // below would crop its right side instead. The scaling draw is the plain copy's shape, so it serves the handheld downsample too when it can draw
+            NVNcopyRegion fsr = {0, 0, 0, (int)sw, (int)sh, 1}, fdr = {0, 0, 0, (int)dw, (int)dh, 1};
+            int drawn = copy_t2t_draw(rdst, d, 0, 0, dl, dz0, &fsr, &fdr, 1, 0);
+            if (!drawn) enc_b_copy_texture(blit(), rdst, 0, 0, MTLOriginMake(0, 0, 0), MTLSizeMake(MIN(sw, dw), MIN(sh, dh), 1), d, dz0, dl, MTLOriginMake(0, 0, 0));
+            static int once; if (!once++) MLOG("multisample downsample with different sizes: %lux%lu %lu samples format %lu → %lux%lu (%s)",
                                                (unsigned long)sw, (unsigned long)sh, (unsigned long)s.sampleCount, (unsigned long)s.pixelFormat,
-                                               (unsigned long)dw, (unsigned long)dh, (unsigned long)MIN(sw, dw), (unsigned long)MIN(sh, dh));
+                                               (unsigned long)dw, (unsigned long)dh, drawn ? "scaled whole" : "copied corner");
         }
         return d;
     }
@@ -32002,6 +32195,7 @@ static int clr_scissor(MTLScissorRect *sc) {   // the clear's scissor in the ope
     NSUInteger tw = g_pass.tw, th = g_pass.th; *sc = (MTLScissorRect){0, 0, tw, th};
     if (!R.has_sc) return tw && th;
     long x0 = R.sc.x < 0 ? 0 : R.sc.x, y0 = R.sc.y < 0 ? 0 : R.sc.y, x1 = (long)R.sc.x + R.sc.w, y1 = (long)R.sc.y + R.sc.h;
+    x0 = wide_sc_x(x0); x1 = wide_sc_x(x1);   // a widened target (DM_WIDE_RT): the clear's scissor in widened pixels, as for draws
     if (x1 > (long)tw) x1 = (long)tw; if (y1 > (long)th) y1 = (long)th;
     if (x1 <= x0 || y1 <= y0) return 0;
     *sc = (MTLScissorRect){(NSUInteger)x0, (NSUInteger)y0, (NSUInteger)(x1 - x0), (NSUInteger)(y1 - y0)}; return 1;
@@ -32275,8 +32469,8 @@ static int unb_keeps(uint32_t op) {   // state an open pass carries over to the 
 }
 // Far corner of the union of scissors for the draws that can continue in the large-target pass being opened (see g_rp_aw).
 // Returns 1 with (*pw, *ph) when the union fits within half the target, or 0 to leave the pass covering the whole target.
-static int rpa_scan(NSUInteger tw, NSUInteger th, NSUInteger *pw, NSUInteger *ph) {
-    NSUInteger w = MIN(tw, (NSUInteger)MAX((long)R.sc.x + R.sc.w, 1));
+static int rpa_scan(NSUInteger tw, NSUInteger th, double wk, NSUInteger *pw, NSUInteger *ph) {
+    NSUInteger w = MIN(tw, (NSUInteger)llround((double)MAX((long)R.sc.x + R.sc.w, 1) * wk));   // the scissor's right edge in widened pixels
     NSUInteger h = MIN(th, (NSUInteger)MAX((long)R.sc.y + R.sc.h, 1));
     if (w * h * 2 > tw * th) return 0;
     if (g_fsp_pass || !g_exec_next || g_ret_n > 8) { *pw = w; *ph = h; return 1; }
@@ -32297,7 +32491,7 @@ static int rpa_scan(NSUInteger tw, NSUInteger th, NSUInteger *pw, NSUInteger *ph
                 if (had_ub) goto done;
                 // fall through
             case OP_DRAW: case OP_DRAW_IDX: {
-                NSUInteger dw = MIN(tw, (NSUInteger)MAX((long)sc.x + sc.w, 1));
+                NSUInteger dw = MIN(tw, (NSUInteger)llround((double)MAX((long)sc.x + sc.w, 1) * wk));   // the scissor's right edge in widened pixels
                 NSUInteger dh = MIN(th, (NSUInteger)MAX((long)sc.y + sc.h, 1));
                 if (dw > w) w = dw;
                 if (dh > h) h = dh;
@@ -32456,7 +32650,7 @@ void mtl_exec(const uint8_t *p) {
                               td_note_layer(tex_mtl_replay(r->color[k]), r->color[k]->serial, r->cview[k].set_levels ? r->cview[k].base_level : 0, (NSUInteger)sl); }
                         PD("M %llu slice-merged pass goes on in layer %d", g_stat_pass, sl); break; } }
                 if (pend && !g_enc && g_cb && lc_on()) lc_push(); else rp_flush();   // clears with no draw wait for the next pass that attaches their targets (lc_push)
-                g_fb_tiled_bar = 0; sub_cut(); R.rt = *r; R.has_rt = 1; R.dup_prefer = 0; break;
+                g_fb_tiled_bar = 0; sub_cut(); R.rt = *r; R.has_rt = 1; R.dup_prefer = 0; wide_decide_pass(); break;   // widened targets (DM_WIDE_RT): decided as the targets are set, before draw planning makes them
             }
             case OP_CLEAR_COLOR: {
                 const p_clear_color *c = a;
@@ -33277,6 +33471,31 @@ static id<MTLRenderPipelineState> present_pipeline(MTLPixelFormat format, int ro
     pthread_mutex_unlock(&g_present_pso_mu);
     return ps;
 }
+// Edge fill's whole-canvas draw (fs_edge), by drawable format, made once each: the route conversion rides in the constants (Edge.rte), so one pipeline serves every route.
+// nil when it could not be made: the bars stay black (present_blur_wanted)
+static NSMutableDictionary<NSNumber *, id> *g_edge_pso;   // id: a pipeline, or NSNull for a format whose edge pipeline failed
+static id<MTLRenderPipelineState> present_edge_pipeline(MTLPixelFormat format) {
+    NSNumber *key = @((uint64_t)format);
+    pthread_mutex_lock(&g_present_pso_mu);
+    id got = g_edge_pso[key];
+    if (!got) {
+        NSError *e = nil;
+        id<MTLLibrary> lib = host_lib("present", &e);
+        id<MTLRenderPipelineState> ps = nil;
+        if (lib) {
+            MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
+            pd.vertexFunction = [lib newFunctionWithName:@"vs"]; pd.fragmentFunction = [lib newFunctionWithName:@"fs_edge"];
+            pd.colorAttachments[0].pixelFormat = format;
+            ps = dev_rps(pd, &e);
+        }
+        if (!ps) MLOG("[RED] present edge pipeline for format %lu failed %s; edge fill off, black bars", (unsigned long)format, e.localizedDescription.UTF8String);
+        if (!g_edge_pso) g_edge_pso = [NSMutableDictionary dictionary];
+        g_edge_pso[key] = ps ? (id)ps : (id)[NSNull null];
+        got = g_edge_pso[key];
+    }
+    pthread_mutex_unlock(&g_present_pso_mu);
+    return got == [NSNull null] ? nil : (id<MTLRenderPipelineState>)got;
+}
 static MTLPixelFormat present_raw_pf(MTLPixelFormat f) {   // the format a present samples f's storage in (present_raw_src; MTLPixelFormatInvalid: f itself)
     return f == MTLPixelFormatRGBA8Unorm_sRGB ? MTLPixelFormatRGBA8Unorm : f == MTLPixelFormatBGRA8Unorm_sRGB ? MTLPixelFormatBGRA8Unorm : MTLPixelFormatInvalid;
 }
@@ -33296,6 +33515,214 @@ static id<MTLTexture> present_raw_src(id<MTLTexture> src) {
     if (!v) { RED_ONCE(69, "present: cannot create a non-sRGB view of the sRGB swapchain texture (format %lu); presenting the decoded values", (unsigned long)src.pixelFormat); return src; }
     return v;
 }
+// ---------- SMAA in the present (DM_SMAA) ----------
+// Morphological antialiasing of the presented picture, in the present command buffer before the present pass (and before MetalFX where it scales, so the scaler
+// scales the antialiased picture): three passes at the picture's own size over its valid rectangle — luma edge detection into an RG8 texture (r: edge to the left
+// neighbour, g: edge to the top one, with local contrast adaptation), blending weights into RGBA8 (the coverages of this pixel by the regions across its four
+// edges, from each edge run's end configurations: an edge is a straight line through its run, a crossing perpendicular edge at an end puts the line half a pixel to
+// that side, no crossing keeps it on the pixel boundary so a straight edge covers nothing and is not blended), and neighbourhood blending along the dominant axis.
+// DM_SMAA=off (the default) | medium (search 8 steps, no corner rounding) | high (16 steps, corner rounding 0.25); the luma threshold is 0.10 in both. The passes
+// read the same raw texture the present pass reads (present_raw_src: the swapchain's stored bytes, an sRGB source through its non-sRGB view), so SMAA works in the
+// gamma-encoded space the picture is presented in — the space its luma edge detection is designed for — and writes the same format back; the present pass then draws
+// the result exactly as it drew the source. No extra synchronisation: the passes are three more encoders in the present's command buffer (barriers as the present
+// pass's own). A shader or pipeline failure turns SMAA off with a [RED] line and the picture presents without it; a size whose textures cannot be made is refused
+// the same way. The shader is the host's own (compiled from the source below, host_msl_lib_source); its first frame logs the passes and their intermediate memory
+static const char k_smaa_src[] =
+    "#include <metal_stdlib>\nusing namespace metal;\n"
+    "struct V { float4 p [[position]]; };\n"
+    "vertex V smaa_vs(uint id [[vertex_id]]) { float2 uv = float2((id << 1) & 2, id & 2); V o; o.p = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1); return o; }\n"
+    "static float smaa_lum(texture2d<float> t, int2 q, int2 org, int2 size) { return dot(t.read(uint2(clamp(q, int2(0), size - 1) + org)).rgb, float3(0.2126, 0.7152, 0.0722)); }\n"
+    "fragment float4 smaa_edges(V in [[stage_in]], texture2d<float> t [[texture(0)]], constant float4 *p [[buffer(0)]]) {\n"
+    "  int2 org = int2(p[1].xy), size = int2(p[1].zw), q = int2(in.p.xy);\n"
+    "  float l = smaa_lum(t, q, org, size);\n"
+    "  float dl = abs(l - smaa_lum(t, q - int2(1, 0), org, size)), dr = abs(l - smaa_lum(t, q + int2(1, 0), org, size));\n"
+    "  float dt = abs(l - smaa_lum(t, q - int2(0, 1), org, size)), db = abs(l - smaa_lum(t, q + int2(0, 1), org, size));\n"
+    "  float th = max(p[0].x, 0.5 * max(max(dl, dr), max(dt, db)));\n"
+    "  return float4(dl >= th ? 1.0 : 0.0, dt >= th ? 1.0 : 0.0, 0.0, 1.0);\n"
+    "}\n"
+    "static float2 smaa_eat(texture2d<float> e, int2 q, int2 size) { return (q.x < 0 || q.y < 0 || q.x >= size.x || q.y >= size.y) ? float2(0.0) : e.read(uint2(q)).rg; }\n"
+    "static float smaa_area(float y0, float y1) { float a = clamp(y0, 0.0, 1.0), b = clamp(y1, 0.0, 1.0); if (y0 <= 0.0 && y1 <= 0.0) return 0.0; if (y0 >= 0.0 && y1 >= 0.0) return 0.5 * (a + b); float t = y0 / (y0 - y1); return y0 > 0.0 ? 0.5 * a * t : 0.5 * b * (1.0 - t); }\n"
+    "static float2 smaa_hcov(texture2d<float> e, int2 q, int2 size, int steps, float corner) {\n"
+    "  if (smaa_eat(e, q, size).y < 0.5) return float2(0.0);\n"
+    "  int a = q.x, b = q.x;\n"
+    "  for (int i = 0; i < steps; i++) { if (a <= 0 || smaa_eat(e, int2(a - 1, q.y), size).y < 0.5) break; a--; if (smaa_eat(e, int2(a, q.y), size).x > 0.5 || smaa_eat(e, int2(a, q.y - 1), size).x > 0.5) break; }\n"
+    "  for (int i = 0; i < steps; i++) { if (b >= size.x - 1 || smaa_eat(e, int2(b + 1, q.y), size).y < 0.5) break; b++; if (smaa_eat(e, int2(b + 1, q.y), size).x > 0.5 || smaa_eat(e, int2(b + 1, q.y - 1), size).x > 0.5) break; }\n"
+    "  float yl = (smaa_eat(e, int2(a, q.y), size).x > 0.5 ? 0.5 : 0.0) - (smaa_eat(e, int2(a, q.y - 1), size).x > 0.5 ? 0.5 : 0.0);\n"
+    "  float yr = (smaa_eat(e, int2(b + 1, q.y), size).x > 0.5 ? 0.5 : 0.0) - (smaa_eat(e, int2(b + 1, q.y - 1), size).x > 0.5 ? 0.5 : 0.0);\n"
+    "  float n = float(b - a + 1), y0 = mix(yl, yr, float(q.x - a) / n), y1 = mix(yl, yr, float(q.x - a + 1) / n);\n"
+    "  float f = 1.0;\n"
+    "  if (yl != 0.0) f *= 1.0 - corner * 0.5 * pow(0.5, float(q.x - a));\n"
+    "  if (yr != 0.0) f *= 1.0 - corner * 0.5 * pow(0.5, float(b - q.x));\n"
+    "  return float2(smaa_area(y0, y1), smaa_area(-y0, -y1)) * f;\n"
+    "}\n"
+    "static float2 smaa_vcov(texture2d<float> e, int2 q, int2 size, int steps, float corner) {\n"
+    "  if (smaa_eat(e, q, size).x < 0.5) return float2(0.0);\n"
+    "  int a = q.y, b = q.y;\n"
+    "  for (int i = 0; i < steps; i++) { if (a <= 0 || smaa_eat(e, int2(q.x, a - 1), size).x < 0.5) break; a--; if (smaa_eat(e, int2(q.x, a), size).y > 0.5 || smaa_eat(e, int2(q.x - 1, a), size).y > 0.5) break; }\n"
+    "  for (int i = 0; i < steps; i++) { if (b >= size.y - 1 || smaa_eat(e, int2(q.x, b + 1), size).x < 0.5) break; b++; if (smaa_eat(e, int2(q.x, b + 1), size).y > 0.5 || smaa_eat(e, int2(q.x - 1, b + 1), size).y > 0.5) break; }\n"
+    "  float xt = (smaa_eat(e, int2(q.x, a), size).y > 0.5 ? 0.5 : 0.0) - (smaa_eat(e, int2(q.x - 1, a), size).y > 0.5 ? 0.5 : 0.0);\n"
+    "  float xb = (smaa_eat(e, int2(q.x, b + 1), size).y > 0.5 ? 0.5 : 0.0) - (smaa_eat(e, int2(q.x - 1, b + 1), size).y > 0.5 ? 0.5 : 0.0);\n"
+    "  float n = float(b - a + 1), x0 = mix(xt, xb, float(q.y - a) / n), x1 = mix(xt, xb, float(q.y - a + 1) / n);\n"
+    "  float f = 1.0;\n"
+    "  if (xt != 0.0) f *= 1.0 - corner * 0.5 * pow(0.5, float(q.y - a));\n"
+    "  if (xb != 0.0) f *= 1.0 - corner * 0.5 * pow(0.5, float(b - q.y));\n"
+    "  return float2(smaa_area(x0, x1), smaa_area(-x0, -x1)) * f;\n"
+    "}\n"
+    "fragment float4 smaa_weights(V in [[stage_in]], texture2d<float> e [[texture(0)]], constant float4 *p [[buffer(0)]]) {\n"
+    "  int2 size = int2(p[1].zw), q = int2(in.p.xy);\n"
+    "  int steps = int(p[0].z); float corner = p[0].y;\n"
+    "  float2 h0 = smaa_hcov(e, q, size, steps, corner), h1 = smaa_hcov(e, q + int2(0, 1), size, steps, corner);\n"
+    "  float2 v0 = smaa_vcov(e, q, size, steps, corner), v1 = smaa_vcov(e, q + int2(1, 0), size, steps, corner);\n"
+    "  return float4(v0.x, h0.x, v1.y, h1.y);\n"
+    "}\n"
+    "fragment float4 smaa_blend(V in [[stage_in]], texture2d<float> t [[texture(0)]], texture2d<float> w [[texture(1)]], constant float4 *p [[buffer(0)]]) {\n"
+    "  int2 org = int2(p[1].xy), size = int2(p[1].zw), q = int2(in.p.xy);\n"
+    "  float4 c = t.read(uint2(q + org));\n"
+    "  float4 wt = w.read(uint2(q));\n"
+    "  float hs = wt.r + wt.b, vs = wt.g + wt.a;\n"
+    "  if (hs < 0.001 && vs < 0.001) return float4(c.rgb, 1.0);\n"
+    "  float3 n1, n2; float w1, w2;\n"
+    "  if (hs >= vs) { w1 = wt.r; w2 = wt.b; n1 = t.read(uint2(clamp(q - int2(1, 0), int2(0), size - 1) + org)).rgb; n2 = t.read(uint2(clamp(q + int2(1, 0), int2(0), size - 1) + org)).rgb; }\n"
+    "  else { w1 = wt.g; w2 = wt.a; n1 = t.read(uint2(clamp(q - int2(0, 1), int2(0), size - 1) + org)).rgb; n2 = t.read(uint2(clamp(q + int2(0, 1), int2(0), size - 1) + org)).rgb; }\n"
+    "  float s = w1 + w2; if (s > 1.0) { w1 /= s; w2 /= s; s = 1.0; }\n"
+    "  return float4(c.rgb * (1.0 - s) + n1 * w1 + n2 * w2, 1.0);\n"
+    "}\n";
+static int g_smaa_mode = -1;   // 0 = off, 1 = medium, 2 = high (DM_SMAA)
+static int smaa_mode(void) {
+    if (g_smaa_mode >= 0) return g_smaa_mode;
+    const char *e = getenv("DM_SMAA"); int v = 0;
+    if (e && !strcmp(e, "medium")) v = 1;
+    else if (e && !strcmp(e, "high")) v = 2;
+    else if (e && *e && strcmp(e, "off")) MLOG("[RED] DM_SMAA=%s: off, medium or high; keeping off", e);
+    MLOG("SMAA (DM_SMAA): %s", v == 2 ? "high (search steps 16, corner rounding 0.25, luma threshold 0.10)" : v == 1 ? "medium (search steps 8, corner rounding 0.00, luma threshold 0.10)" : "off");
+    return g_smaa_mode = v;
+}
+typedef struct { id<MTLTexture> edges, weights, out; NSUInteger key[3], refused[3]; } smaa_state;   // key / refused: width, height, source format of the textures held / refused
+static smaa_state g_smaa_present, g_smaa_classic;   // the present thread's, and the classic present's (screenshots); an offscreen capture makes its own (present_offscreen_m4)
+static id<MTLLibrary> g_smaa_lib;
+static id<MTLRenderPipelineState> g_smaa_pso_edges, g_smaa_pso_weights;
+static NSMutableDictionary<NSNumber *, id<MTLRenderPipelineState>> *g_smaa_pso_blend;
+static id<MTL4ArgumentTable> g_smaa_args;
+static id<MTLBuffer> g_smaa_par[6];   // the passes' parameters, one per present allocator (the CPU writes the next present's while the GPU reads this one's)
+static int g_smaa_failed;
+static int smaa_setup(void) {
+    if (g_smaa_failed) return 0;
+    if (g_smaa_pso_edges) return 1;
+    NSError *e = nil; uint64_t t0 = now_ns();
+    plain_compile_begin(); id<MTLLibrary> lib = host_msl_lib_source(g_dev, nil, "smaa", k_smaa_src, &e); lib = compile_done(lib, e, &e);
+    if (!lib) { g_smaa_failed = 1; MLOG("[RED] SMAA: shader compile failed (%s); SMAA off", e.localizedDescription.UTF8String); return 0; }
+    id<MTLFunction> vs = [lib newFunctionWithName:@"smaa_vs"];
+    struct { const char *fn; MTLPixelFormat pf; id<MTLRenderPipelineState> __strong *slot; } jobs[2] = {{"smaa_edges", MTLPixelFormatRG8Unorm, &g_smaa_pso_edges}, {"smaa_weights", MTLPixelFormatRGBA8Unorm, &g_smaa_pso_weights}};
+    for (int i = 0; i < 2; i++) { MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new]; pd.vertexFunction = vs; pd.fragmentFunction = [lib newFunctionWithName:@(jobs[i].fn)]; pd.colorAttachments[0].pixelFormat = jobs[i].pf;
+        *jobs[i].slot = dev_rps(pd, &e); if (!*jobs[i].slot) { g_smaa_failed = 1; MLOG("[RED] SMAA: %s pipeline failed (%s); SMAA off", jobs[i].fn, e.localizedDescription.UTF8String); return 0; } }
+    g_smaa_lib = lib;
+    if (g_q4 && !g_smaa_args) { MTL4ArgumentTableDescriptor *ad = [MTL4ArgumentTableDescriptor new]; ad.maxTextureBindCount = 2; ad.maxBufferBindCount = 1; ad.maxSamplerStateBindCount = 1;
+        g_smaa_args = [g_dev newArgumentTableWithDescriptor:ad error:&e];
+        if (!g_smaa_args) { g_smaa_failed = 1; MLOG("[RED] SMAA: cannot create its argument table (%s); SMAA off", e.localizedDescription.UTF8String); return 0; } }
+    MLOG("SMAA: pipelines ready in %.1f ms", (now_ns() - t0) / 1e6);
+    return 1;
+}
+static id<MTLRenderPipelineState> smaa_blend_pso(MTLPixelFormat pf) {
+    if (!g_smaa_pso_blend) g_smaa_pso_blend = [NSMutableDictionary dictionary];
+    id<MTLRenderPipelineState> ps = g_smaa_pso_blend[@(pf)];
+    if (ps) return ps;
+    MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
+    pd.vertexFunction = [g_smaa_lib newFunctionWithName:@"smaa_vs"]; pd.fragmentFunction = [g_smaa_lib newFunctionWithName:@"smaa_blend"];
+    pd.colorAttachments[0].pixelFormat = pf;
+    NSError *e = nil; ps = dev_rps(pd, &e);
+    if (!ps) { g_smaa_failed = 1; MLOG("[RED] SMAA: blend pipeline for format %lu failed (%s); SMAA off", (unsigned long)pf, e.localizedDescription.UTF8String); return nil; }
+    g_smaa_pso_blend[@(pf)] = ps; return ps;
+}
+static id<MTLTexture> smaa_tex_make(MTLPixelFormat pf, NSUInteger w, NSUInteger h, NSString *label) {
+    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:pf width:w height:h mipmapped:NO];
+    td.storageMode = MTLStorageModePrivate; td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    id<MTLTexture> t = [g_dev newTextureWithDescriptor:td];
+    if (!t) return nil;
+    t.label = label; res_add(t); res_commit();
+    return t;
+}
+// The SMAA output texture for raw's rectangle r, its intermediates made at that size; nil = present raw as it is (SMAA off, failed, or this size refused)
+static id<MTLTexture> smaa_prepare(smaa_state *st, id<MTLTexture> raw, const NSUInteger r[4]) {
+    if (smaa_mode() == 0 || g_smaa_failed) return nil;
+    NSUInteger cw = r[2], ch = r[3];
+    if (cw < 2 || ch < 2) return nil;
+    if (raw.sampleCount > 1 || raw.textureType != MTLTextureType2D) { RED_ONCE(179, "SMAA: the presented texture is %lu samples, type %lu; SMAA skipped", (unsigned long)raw.sampleCount, (unsigned long)raw.textureType); return nil; }
+    if (!smaa_setup()) return nil;
+    NSUInteger key[3] = {cw, ch, raw.pixelFormat};
+    if (!memcmp(key, st->refused, sizeof key)) return nil;
+    if (memcmp(key, st->key, sizeof key)) {
+        // The shared states' textures may still be read by presents in flight (a Metal 4 command buffer does not retain them): wait those out before retiring them, as
+        // the MetalFX scaler's remake does. A capture's own state is retired by its completion handler instead
+        if (st->edges && (st == &g_smaa_present || st == &g_smaa_classic)) { pthread_mutex_lock(&g_pq_mu); while (g_pq_inflight) pthread_cond_wait(&g_pq_cv, &g_pq_mu); pthread_mutex_unlock(&g_pq_mu); }
+        res_remove(st->edges); res_remove(st->weights); res_remove(st->out); st->edges = st->weights = st->out = nil; memcpy(st->key, key, sizeof key); }
+    if (!st->edges) st->edges = smaa_tex_make(MTLPixelFormatRG8Unorm, cw, ch, @"SMAA edges");
+    if (!st->weights) st->weights = smaa_tex_make(MTLPixelFormatRGBA8Unorm, cw, ch, @"SMAA weights");
+    if (!st->out) st->out = smaa_tex_make(raw.pixelFormat, cw, ch, @"SMAA output");
+    if (!st->edges || !st->weights || !st->out || !smaa_blend_pso(raw.pixelFormat)) {
+        memcpy(st->refused, key, sizeof key);
+        if (!g_smaa_failed) MLOG("[RED] SMAA: cannot create its %lux%lu textures (format %lu); this size presents without SMAA", (unsigned long)cw, (unsigned long)ch, (unsigned long)raw.pixelFormat);
+        return nil; }
+    static int logged; if (!logged++) MLOG("SMAA: first frame %lux%lu (output format %lu): 3 passes (edges, weights, blend) in the present command buffer, intermediates %.1f MB; the present GPU time line includes it",
+                                            (unsigned long)cw, (unsigned long)ch, (unsigned long)raw.pixelFormat, (double)cw * ch * (2 + 4 + 4) / 1048576.0);
+    return st->out;
+}
+static void smaa_params(float p[8], const NSUInteger r[4]) {
+    p[0] = 0.10f; p[1] = g_smaa_mode == 2 ? 0.25f : 0.0f; p[2] = g_smaa_mode == 2 ? 16.0f : 8.0f; p[3] = 0;
+    p[4] = (float)r[0]; p[5] = (float)r[1]; p[6] = (float)r[2]; p[7] = (float)r[3];
+}
+static int smaa_pass_m4(id<MTL4CommandBuffer> cb, id<MTLRenderPipelineState> ps, id<MTLTexture> dst, id<MTLTexture> t0, id<MTLTexture> t1, id<MTLBuffer> par) {
+    MTL4RenderPassDescriptor *rp = [MTL4RenderPassDescriptor new];
+    rp.colorAttachments[0].texture = dst; rp.colorAttachments[0].loadAction = MTLLoadActionDontCare; rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTL4RenderCommandEncoder> en = [cb renderCommandEncoderWithDescriptor:rp];
+    if (!en) { RED_ONCE(182, "SMAA: failed to create a render encoder; presents are without SMAA"); return 0; }
+    [en barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:resource_vis()];
+    [en setArgumentTable:g_smaa_args atStages:MTLRenderStageFragment];
+    [g_smaa_args setTexture:t0.gpuResourceID atIndex:0];
+    if (t1) [g_smaa_args setTexture:t1.gpuResourceID atIndex:1];
+    at_addr(g_smaa_args, par.gpuAddress, 0, "SMAA table slot", 1);
+    [en setViewport:(MTLViewport){0, 0, (double)dst.width, (double)dst.height, 0, 1}];
+    [en setRenderPipelineState:ps];
+    [en drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    m4_end(en);
+    return 1;
+}
+static id<MTLTexture> smaa_encode_m4(id<MTL4CommandBuffer> cb, smaa_state *st, id<MTLTexture> raw, const NSUInteger r[4], id<MTLBuffer> par) {
+    if (!par || !g_q4) return nil;
+    id<MTLTexture> out = smaa_prepare(st, raw, r); if (!out) return nil;
+    float p[8]; smaa_params(p, r); memcpy(par.contents, p, sizeof p);
+    if (!smaa_pass_m4(cb, g_smaa_pso_edges, st->edges, raw, nil, par)) return nil;
+    if (!smaa_pass_m4(cb, g_smaa_pso_weights, st->weights, st->edges, nil, par)) return nil;
+    if (!smaa_pass_m4(cb, smaa_blend_pso(raw.pixelFormat), out, raw, st->weights, par)) return nil;
+    return out;
+}
+static int smaa_pass_cl(id<MTLCommandBuffer> cb, id<MTLRenderPipelineState> ps, id<MTLTexture> dst, id<MTLTexture> t0, id<MTLTexture> t1, const float p[8]) {
+    MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+    rp.colorAttachments[0].texture = dst; rp.colorAttachments[0].loadAction = MTLLoadActionDontCare; rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTLRenderCommandEncoder> en = [cb renderCommandEncoderWithDescriptor:rp];
+    if (!en) { RED_ONCE(182, "SMAA: failed to create a render encoder; presents are without SMAA"); return 0; }
+    [en setViewport:(MTLViewport){0, 0, (double)dst.width, (double)dst.height, 0, 1}];
+    [en setRenderPipelineState:ps];
+    [en setFragmentTexture:t0 atIndex:0];
+    if (t1) [en setFragmentTexture:t1 atIndex:1];
+    [en setFragmentBytes:p length:32 atIndex:0];
+    [en drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [en endEncoding];
+    return 1;
+}
+static id<MTLTexture> smaa_encode_cl(id<MTLCommandBuffer> cb, smaa_state *st, id<MTLTexture> raw, const NSUInteger r[4]) {
+    id<MTLTexture> out = smaa_prepare(st, raw, r); if (!out) return nil;
+    float p[8]; smaa_params(p, r);
+    if (!smaa_pass_cl(cb, g_smaa_pso_edges, st->edges, raw, nil, p)) return nil;
+    if (!smaa_pass_cl(cb, g_smaa_pso_weights, st->weights, st->edges, nil, p)) return nil;
+    if (!smaa_pass_cl(cb, smaa_blend_pso(raw.pixelFormat), out, raw, st->weights, p)) return nil;
+    return out;
+}
+static id<MTLBuffer> smaa_par_buf(int i) {
+    if (smaa_mode() == 0 || g_smaa_failed) return nil;
+    if (!g_smaa_par[i]) { g_smaa_par[i] = [g_dev newBufferWithLength:32 options:MTLResourceStorageModeShared];
+        if (g_smaa_par[i]) res_add(g_smaa_par[i]); else RED_ONCE(180, "SMAA: cannot create its parameter buffer; SMAA skipped"); }
+    return g_smaa_par[i];
+}
 // The rectangle of the canvas (dw x dh) the picture (pw x ph) is drawn into: the picture's aspect ratio kept and centred, black bars in the rest (no stretching when the screen's ratio
 // differs from the game's, e.g. iPhone about 19.5:9 against the game's 16:9); when the ratios differ by under 1 % (the remainder from a game width that is a multiple of 8 in the
 // full-screen setup, e.g. 1952x900 against 2868x1320 differs by 0.17 %) the whole canvas, leaving no border of a few pixels
@@ -33312,6 +33739,7 @@ static MTLViewport present_viewport(double pw, double ph, double dw, double dh) 
 static _Atomic uint64_t g_layer_shape, g_screen_shape;   // w | h << 32, 0 = none
 void mtl_present_layer(uint32_t w, uint32_t h) { atomic_store(&g_layer_shape, (uint64_t)w | (uint64_t)h << 32); }
 void mtl_present_screen(uint32_t w, uint32_t h) { atomic_store(&g_screen_shape, (uint64_t)w | (uint64_t)h << 32); }
+static uint32_t wide_screen_w(void) { uint64_t v = atomic_load(&g_screen_shape); uint32_t w = (uint32_t)v; return w > 1920 ? w : 0; }   // wide render targets (DM_WIDE_RT)
 static void present_shape(id<MTLTexture> src, const int crop[4], double *w, double *h) {
     uint64_t v = atomic_load(&g_screen_shape);
     double sr = v ? (double)(uint32_t)v / (double)(v >> 32) : 0;
@@ -33320,6 +33748,154 @@ static void present_shape(id<MTLTexture> src, const int crop[4], double *w, doub
     v = atomic_load(&g_layer_shape);
     *w = v ? (double)(uint32_t)v : 1920; *h = v ? (double)(v >> 32) : 1080;
 }
+// Picture Fill on the Mac (DM_PICTURE_FIT=fill; on iOS front_ios.m sizes the view larger than the screen instead):
+// the picture covers the whole drawable and its edges are cropped, narrowing the source rectangle r to the drawable's
+// shape about its centre. A 16:9 game on a 16:10 screen loses about 5.5 % at each side and keeps its proportions.
+static int g_present_fill = -1;
+static int present_fill_on(void) {
+#if TARGET_OS_IPHONE
+    return 0;
+#else
+    if (g_present_fill < 0) {
+        const char *e = getenv("DM_PICTURE_FIT");
+        g_present_fill = e && !strcmp(e, "fill");
+        if (g_present_fill) MLOG("present: picture Fill (DM_PICTURE_FIT=fill), edges cropped to the window's shape");
+    }
+    return g_present_fill;
+#endif
+}
+static void present_cover(double w, double h, NSUInteger r[4], double dw, double dh) {
+    if (w <= 0 || h <= 0 || dw <= 0 || dh <= 0 || !r[2] || !r[3]) return;
+    double p = w / h, a = dw / dh;
+    if (p > a * 1.001) {
+        NSUInteger k = (NSUInteger)llround((double)r[2] * a / p);
+        if (k < 1) k = 1;
+        if (k > r[2]) k = r[2];
+        r[0] += (r[2] - k) / 2; r[2] = k;
+    } else if (a > p * 1.001) {
+        NSUInteger k = (NSUInteger)llround((double)r[3] * p / a);
+        if (k < 1) k = 1;
+        if (k > r[3]) k = r[3];
+        r[1] += (r[3] - k) / 2; r[3] = k;
+    }
+}
+// Edge fill (DM_PICTURE_FIT=blur): where the fitted picture leaves bars, they extend the picture's edges instead of
+// black, and the picture's own pixels are untouched. One whole-canvas draw (fs_edge) shows the sharp picture inside
+// its rectangle and, in the bars, the frame's real edge column drifting a few pixels inward, blending to a softened
+// edge strip from the eighth-size downsample (the present shader's tent filter at 2:1, then 4:1) and darkening a
+// little outward. The front end sizes the view to the whole screen and sets the mode (mtl_present_blur); the Mac's
+// view already fills its window and the env decides. A picture that fills the canvas (a wider screen under
+// DM_SCREEN_ASPECT) takes no fill: the viewport is the whole canvas and the passes are skipped. Any failure (no
+// pipeline, no scratch texture) leaves the black bars. The look's parameters (tunable, settled against the player's
+// mockup): the edge sample drifts EDGE_DRIFT_PX picture pixels inward (at a 543-pixel picture height, scaled) over
+// the first EDGE_DRIFT_FRAC of a bar, the soft strip takes over between EDGE_SOFT_LO and EDGE_SOFT_HI of the bar, the
+// bar darkens to EDGE_DARKEN_END at the screen's edge, at EDGE_SATURATION.
+static const float EDGE_DRIFT_PX = 6.0f, EDGE_DRIFT_FRAC = 0.35f, EDGE_SOFT_LO = 0.15f, EDGE_SOFT_HI = 0.60f, EDGE_DARKEN_END = 0.90f, EDGE_SATURATION = 1.0f;
+static _Atomic int g_blur_fill = -1;   // -1: no front end set it (the Mac): DM_PICTURE_FIT decides; else the fill mode: 0 none, 1 edge fill, 2 Joy-Con
+void mtl_present_fill(int mode) { atomic_store(&g_blur_fill, mode); }
+void mtl_present_blur(int on) { mtl_present_fill(on ? 1 : 0); }
+static int present_fill_mode(void) {
+    int v = atomic_load(&g_blur_fill);
+    if (v >= 0) return v;
+    const char *e = getenv("DM_PICTURE_FIT");
+    if (e && !strcmp(e, "joycon")) return 2;
+    if (e && !strcmp(e, "blur")) return 1;
+    return 0;
+}
+static int present_blur_on(void) { return present_fill_mode() > 0; }
+static int present_blur_wanted(MTLViewport vp, double dw, double dh, MTLPixelFormat format) {   // bars wider than a pixel (present_viewport fills the canvas under 1% aspect difference), and an edge pipeline for the drawable
+    return present_blur_on() && present_edge_pipeline(format) && (vp.originX > 1 || vp.originY > 1 || vp.width < dw - 1 || vp.height < dh - 1);
+}
+// The constants of an edge-fill present (EDGE_UNIFORMS floats): the picture's rectangle of tex (the present shader's Crop, the
+// first downsample's source and fs_edge's sharp crop, with the route's conversion terms), the whole half texture (the second
+// downsample's source, a copy-route Crop), and fs_edge's Edge parameters (the picture rectangle and bar widths in canvas
+// pixels, the look's parameters, the eighth texture's edge texel centres, the route). flipped: the picture is stored
+// bottom-up; the first downsample turns it upright, so the eighth texture is sampled upright.
+static void present_edge_uvs(float uv[EDGE_UNIFORMS], id<MTLTexture> tex, const NSUInteger r[4], id<MTLTexture> half, id<MTLTexture> eighth, MTLViewport vp, double dw, double dh, int flipped, int route) {
+    present_uniforms(uv, tex, r, flipped, route);
+    NSUInteger hr[4] = {0, 0, half.width, half.height};
+    present_uniforms(uv + PRESENT_UNIFORMS, half, hr, 0, ROUTE_COPY);
+    float *e = uv + 2 * PRESENT_UNIFORMS;
+    e[0] = (float)vp.originX; e[1] = (float)vp.originY; e[2] = (float)vp.width; e[3] = (float)vp.height;
+    e[4] = EDGE_DRIFT_PX * (float)(vp.height / 543.0); e[5] = EDGE_DRIFT_FRAC; e[6] = EDGE_SOFT_LO; e[7] = EDGE_SOFT_HI;
+    e[8] = EDGE_DARKEN_END; e[9] = EDGE_SATURATION; e[10] = (float)present_fill_mode(); e[11] = fmaxf(3.0f * (float)(dh / 543.0), 1.0f);   // Joy-Con bezel width, scaled from the mockup's 3 px at a 543-pixel canvas height (at least a hairline)
+    e[12] = (float)vp.originX; e[13] = (float)(dw - (vp.originX + vp.width)); e[14] = (float)vp.originY; e[15] = (float)(dh - (vp.originY + vp.height));
+    e[16] = 0.5f / eighth.width; e[17] = 0.5f / eighth.height; e[18] = (eighth.width - 0.5f) / eighth.width; e[19] = (eighth.height - 0.5f) / eighth.height;
+    e[20] = (float)route; e[21] = e[22] = e[23] = 0;
+}
+typedef struct { id<MTLTexture> half, eighth; NSUInteger w, h; MTLPixelFormat pf; } blur_scratch;
+static int blur_scratch_ensure(blur_scratch *s, NSUInteger rw, NSUInteger rh, MTLPixelFormat pf, int wait_drain) {
+    NSUInteger hw = (rw + 1) / 2, hh = (rh + 1) / 2, ew = (hw + 3) / 4, eh = (hh + 3) / 4;
+    if (!hw || !hh || !ew || !eh) return 0;
+    if (s->half && s->w == rw && s->h == rh && s->pf == pf) return 1;
+    if (wait_drain && s->half) { pthread_mutex_lock(&g_pq_mu); while (g_pq_inflight) pthread_cond_wait(&g_pq_cv, &g_pq_mu); pthread_mutex_unlock(&g_pq_mu); }   // presents in flight read the old pair (Metal 4 keeps nothing alive)
+    res_remove(s->half); res_remove(s->eighth); s->half = s->eighth = nil;
+    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:pf width:hw height:hh mipmapped:NO];
+    td.storageMode = MTLStorageModePrivate; td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    s->half = [g_dev newTextureWithDescriptor:td];
+    td.width = ew; td.height = eh;
+    s->eighth = [g_dev newTextureWithDescriptor:td];
+    if (!s->half || !s->eighth) { res_remove(s->half); res_remove(s->eighth); s->half = s->eighth = nil; static int once; if (!once++) MLOG("[RED] present edge fill: cannot create its scratch textures (%lux%lu format %lu); black bars", (unsigned long)hw, (unsigned long)hh, (unsigned long)pf); return 0; }
+    s->half.label = @"present blur half"; s->eighth.label = @"present blur eighth";
+    res_add(s->half); res_add(s->eighth); res_commit();
+    s->w = rw; s->h = rh; s->pf = pf;
+    return 1;
+}
+static blur_scratch g_blur_m4;   // the present thread's (present_encode_m4)
+static blur_scratch g_blur_cl; static pthread_mutex_t g_blur_cl_mu = PTHREAD_MUTEX_INITIALIZER;   // the classic path's (readbacks: its command buffers retain what they use)
+static int blur_pass_m4(id<MTL4CommandBuffer> cb, id<MTLTexture> src, id<MTLTexture> dst, id<MTLBuffer> buvb, NSUInteger uvoff) {
+    MTL4RenderPassDescriptor *rp = [MTL4RenderPassDescriptor new];
+    rp.colorAttachments[0].texture = dst; rp.colorAttachments[0].loadAction = MTLLoadActionDontCare; rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTL4RenderCommandEncoder> en = [cb renderCommandEncoderWithDescriptor:rp];
+    if (!en) return 0;
+    [en barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageAll visibilityOptions:resource_vis()];
+    [en setArgumentTable:g_blur_args atStages:MTLRenderStageFragment];
+    [g_blur_args setTexture:src.gpuResourceID atIndex:0];
+    [g_blur_args setSamplerState:g_blit_samp.gpuResourceID atIndex:0];
+    at_addr(g_blur_args, buvb.gpuAddress + uvoff, 0, "present edge table slot", 1);
+    [en setViewport:(MTLViewport){0, 0, dst.width, dst.height, 0, 1}]; [en setRenderPipelineState:present_pipeline(dst.pixelFormat, ROUTE_COPY)];   // a downsample copies the window's codes into the scratch (the scratch takes the source's format)
+    [en drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    m4_end(en);
+    return 1;
+}
+// The two downsamples into the scratch pair, ready for the edge draw; 0: no fill this present (black bars)
+static int blur_prepare_m4(id<MTL4CommandBuffer> cb, id<MTLTexture> tex, const NSUInteger r[4], MTLPixelFormat pf, id<MTLBuffer> buvb, MTLViewport vp, double dw, double dh, int flipped, int route) {
+    if (!blur_scratch_ensure(&g_blur_m4, r[2], r[3], pf, 1)) return 0;
+    present_edge_uvs((float *)buvb.contents, tex, r, g_blur_m4.half, g_blur_m4.eighth, vp, dw, dh, flipped, route);
+    if (present_fill_mode() == 1 && (!blur_pass_m4(cb, tex, g_blur_m4.half, buvb, 0) || !blur_pass_m4(cb, g_blur_m4.half, g_blur_m4.eighth, buvb, PRESENT_UNIFORMS * sizeof(float)))) return 0;   // the Joy-Con fill samples no downsample
+    static int once; if (!once++) MLOG("present: %s (DM_PICTURE_FIT=%s), the bars %s", present_fill_mode() == 2 ? "Joy-Con fill" : "edge fill", present_fill_mode() == 2 ? "joycon" : "blur", present_fill_mode() == 2 ? "are neon red and blue with a black bezel" : "extend the picture's edges");
+    return 1;
+}
+static void blur_pass_cl(id<MTLCommandBuffer> cb, id<MTLTexture> src, id<MTLTexture> dst, const float uv[PRESENT_UNIFORMS]) {
+    MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+    rp.colorAttachments[0].texture = dst; rp.colorAttachments[0].loadAction = MTLLoadActionDontCare; rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+    id<MTLRenderCommandEncoder> en = [cb renderCommandEncoderWithDescriptor:rp];
+    [en setViewport:(MTLViewport){0, 0, dst.width, dst.height, 0, 1}];
+    [en setRenderPipelineState:present_pipeline(dst.pixelFormat, ROUTE_COPY)]; [en setFragmentTexture:src atIndex:0]; [en setFragmentSamplerState:g_blit_samp atIndex:0];   // a downsample copies the window's codes into the scratch
+    [en setFragmentBytes:uv length:sizeof(float) * PRESENT_UNIFORMS atIndex:0];
+    [en drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [en endEncoding];
+}
+static int blur_prepare_cl(id<MTLCommandBuffer> cb, id<MTLTexture> tex, const NSUInteger r[4], MTLPixelFormat pf, float uv[EDGE_UNIFORMS], MTLViewport vp, double dw, double dh, int flipped, int route) {
+    pthread_mutex_lock(&g_blur_cl_mu);
+    int ok = blur_scratch_ensure(&g_blur_cl, r[2], r[3], pf, 0);
+    if (ok) {
+        present_edge_uvs(uv, tex, r, g_blur_cl.half, g_blur_cl.eighth, vp, dw, dh, flipped, route);
+        if (present_fill_mode() == 1) {   // the Joy-Con fill samples no downsample
+            blur_pass_cl(cb, tex, g_blur_cl.half, uv);
+            blur_pass_cl(cb, g_blur_cl.half, g_blur_cl.eighth, uv + PRESENT_UNIFORMS);
+        }
+    }
+    pthread_mutex_unlock(&g_blur_cl_mu);
+    return ok;
+}
+static MTLViewport present_fit(id<MTLTexture> src, const int crop[4], NSUInteger r[4], double dw, double dh) {
+    double w, h; present_shape(src, crop, &w, &h);
+    if (!present_fill_on() || dw <= 0 || dh <= 0) return present_viewport(w, h, dw, dh);
+    present_cover(w, h, r, dw, dh);
+    return (MTLViewport){0, 0, dw, dh, 0, 1};
+}
+
 // The valid source rectangle of a present (x, y, width, height; the crop of nvnWindowSetCrop, zero = the whole texture); 0 when it lies outside the texture
 static int present_crop_rect(id<MTLTexture> src, const int crop[4], NSUInteger r[4]) {
     r[0] = 0; r[1] = 0; r[2] = src.width; r[3] = src.height;
@@ -33332,9 +33908,8 @@ static int present_crop_rect(id<MTLTexture> src, const int crop[4], NSUInteger r
 }
 static int present_encode(id<MTLCommandBuffer> cb, id<MTLTexture> src, id<MTLTexture> dst, const int crop[4]) {
     NSUInteger r[4]; if (!present_crop_rect(src, crop, r)) return 0;
-    double dw = dst.width, dh = dst.height, pw, ph;
-    present_shape(src, crop, &pw, &ph);
-    MTLViewport vp = present_viewport(pw, ph, dw, dh);
+    double dw = dst.width, dh = dst.height;
+    MTLViewport vp = present_fit(src, crop, r, dw, dh);   // Picture Fill (DM_PICTURE_FIT=fill) narrows r to the canvas's shape and covers it
     NSUInteger cx = r[0], cy = r[1], cw = r[2], ch = r[3];
     static uint64_t last_crop[8]; uint64_t meta[8] = {src.width, src.height, cx, cy, cw, ch, dst.width, dst.height};
     if (memcmp(meta, last_crop, sizeof meta)) { memcpy(last_crop, meta, sizeof meta);
@@ -33347,13 +33922,25 @@ static int present_encode(id<MTLCommandBuffer> cb, id<MTLTexture> src, id<MTLTex
     static double last_vp[4];   // Log one line when the viewport changes (used by the real-device screen-level acceptance screen_check.py to check the aspect ratio)
     if (memcmp(last_vp, &vp, sizeof last_vp)) { memcpy(last_vp, &vp, sizeof last_vp);
         MLOG("present viewport %.0f,%.0f %.0fx%.0f / canvas %.0fx%.0f (game image %lux%lu)", vp.originX, vp.originY, vp.width, vp.height, dw, dh, (unsigned long)src.width, (unsigned long)src.height); }
-    rp.colorAttachments[0].texture = dst; rp.colorAttachments[0].loadAction = full ? MTLLoadActionDontCare : MTLLoadActionClear;
+    id<MTLTexture> tex = present_raw_src(src); NSUInteger sr[4] = {cx, cy, cw, ch};
+    { id<MTLTexture> so = smaa_encode_cl(cb, &g_smaa_classic, tex, sr);   // SMAA over the valid rectangle (DM_SMAA): the pass below draws its output whole
+      if (so) { tex = so; sr[0] = sr[1] = 0; sr[2] = so.width; sr[3] = so.height; } }
+    float buv[EDGE_UNIFORMS]; int blur = present_blur_wanted(vp, dw, dh, dst.pixelFormat) && blur_prepare_cl(cb, tex, sr, tex.pixelFormat, buv, vp, dw, dh, t_present_origin_ll, route);   // edge fill: the downsamples first, the whole-canvas draw in the pass below; the scratch holds the window's codes (tex's format)
+    rp.colorAttachments[0].texture = dst; rp.colorAttachments[0].loadAction = full || blur ? MTLLoadActionDontCare : MTLLoadActionClear;
     rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
     rp.colorAttachments[0].storeAction = MTLStoreActionStore;
     id<MTLRenderCommandEncoder> en = [cb renderCommandEncoderWithDescriptor:rp];
+    if (blur) {   // one draw over the whole canvas: the sharp picture in its rectangle, its edges extended into the bars
+        [en setViewport:(MTLViewport){0, 0, dw, dh, 0, 1}];
+        [en setRenderPipelineState:present_edge_pipeline(dst.pixelFormat)]; [en setFragmentTexture:tex atIndex:0]; [en setFragmentTexture:g_blur_cl.eighth atIndex:1]; [en setFragmentSamplerState:g_blit_samp atIndex:0];
+        [en setFragmentBytes:buv length:sizeof(float) * PRESENT_UNIFORMS atIndex:0]; [en setFragmentBytes:buv + 2 * PRESENT_UNIFORMS length:sizeof(float) * 24 atIndex:1];
+        [en drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        [en endEncoding];
+        return 1;
+    }
     [en setViewport:vp];
-    [en setRenderPipelineState:ps]; [en setFragmentTexture:present_raw_src(src) atIndex:0]; [en setFragmentSamplerState:g_blit_samp atIndex:0];
-    float uv[PRESENT_UNIFORMS]; present_uniforms(uv, src, r, t_present_origin_ll, route);
+    [en setRenderPipelineState:ps]; [en setFragmentTexture:tex atIndex:0]; [en setFragmentSamplerState:g_blit_samp atIndex:0];
+    float uv[PRESENT_UNIFORMS]; present_uniforms(uv, tex, sr, t_present_origin_ll, route);   // tex/sr: the SMAA output where it ran, else the raw window (present_raw_src)
     [en setFragmentBytes:uv length:sizeof uv atIndex:0];
     [en drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     [en endEncoding];
@@ -33740,30 +34327,33 @@ static int up_mfx_encode(NvShader *cs) {
     return 1;
 }
 // The present pass: src's valid rectangle drawn into dst (the drawable, or a screenshot's texture) as present_encode draws it, through MetalFX first where fx_encode takes it
-// (fx: the scaler state to use, nil = bilinear). uvb: the pass's crop constants (one buffer per present allocator, written by the CPU)
-static int present_encode_m4(id<MTL4CommandBuffer> cb, id<MTLTexture> src, id<MTLTexture> dst, const int crop[4], id<MTLBuffer> uvb, fx_state *fx) {
+// (fx: the scaler state to use, nil = bilinear). uvb: the pass's crop constants (one buffer per present allocator, written by the CPU); buvb: edge fill's constants, nil = no fill (captures)
+static int present_encode_m4(id<MTL4CommandBuffer> cb, id<MTLTexture> src, id<MTLTexture> dst, const int crop[4], id<MTLBuffer> uvb, id<MTLBuffer> buvb, fx_state *fx, smaa_state *sm, id<MTLBuffer> smb) {
     NSUInteger r[4]; if (!present_crop_rect(src, crop, r)) return 0;
     int route = present_route(src.pixelFormat, dst.pixelFormat);   // from the window's format: after MetalFX the picture is in the scaler's output format
     id<MTLRenderPipelineState> ps = present_pipeline(dst.pixelFormat, route);
-    double dw = dst.width, dh = dst.height, pw, ph;
-    present_shape(src, crop, &pw, &ph);
-    MTLViewport vp = present_viewport(pw, ph, dw, dh);
+    double dw = dst.width, dh = dst.height;
+    MTLViewport vp = present_fit(src, crop, r, dw, dh);   // Picture Fill (DM_PICTURE_FIT=fill) narrows r to the canvas's shape and covers it
     int full = vp.originX == 0 && vp.originY == 0 && vp.width == dw && vp.height == dh;
     int flipped = t_present_origin_ll, wrote = 0;
     static int direct_ok = -1; if (direct_ok < 0) { const char *e = getenv("DM_FX_DIRECT"); direct_ok = !(e && !strcmp(e, "0")); }
+    id<MTLTexture> tex = present_raw_src(src);
+    if (sm) { id<MTLTexture> so = smaa_encode_m4(cb, sm, tex, r, smb);   // SMAA over the valid rectangle (DM_SMAA), before the scaler: it scales the antialiased picture
+        if (so) { tex = so; r[0] = r[1] = 0; r[2] = so.width; r[3] = so.height; } }
     // The picture fills dst unflipped: MetalFX may write dst itself, as the pass would only copy its output 1:1 (fx_encode). Not on another route: MetalFX scales the window's
     // own (perceptual) values, which the route's pass then decodes, from a scaler output of half floats (an 8-bit one would band the PQ values)
     MTLPixelFormat fx_pf = route == ROUTE_COPY ? dst.pixelFormat : MTLPixelFormatRGBA16Float;
-    id<MTLTexture> tex = present_raw_src(src), up = fx ? fx_encode(fx, cb, tex, r, vp, fx_pf, fx == &g_fx_present, direct_ok && full && !flipped && route == ROUTE_COPY ? dst : nil, &wrote) : nil;
+    id<MTLTexture> up = fx ? fx_encode(fx, cb, tex, r, vp, fx_pf, fx == &g_fx_present, direct_ok && full && !flipped && route == ROUTE_COPY ? dst : nil, &wrote) : nil;
     if (wrote) return PRESENT_METALFX;
     if (up && fx == &g_fx_present) { static int once; if (!once++)
         MLOG("present upscaling: the present pass draws MetalFX's output into the drawable: %s (drawable %lux%lu format %lu usage %#lx, picture %lux%lu)",
              !direct_ok ? "DM_FX_DIRECT=0" : route != ROUTE_COPY ? "the HDR route converts it" : !full ? "the picture does not fill it" : flipped ? "the lower-left origin flips it" : "the scaler cannot write it",
              (unsigned long)dst.width, (unsigned long)dst.height, (unsigned long)dst.pixelFormat, (unsigned long)dst.usage, (unsigned long)up.width, (unsigned long)up.height); }
     if (up) { tex = up; r[0] = r[1] = 0; r[2] = up.width; r[3] = up.height; }   // the scaled picture, the viewport's size: drawn 1:1
+    int blur = buvb && present_blur_wanted(vp, dw, dh, dst.pixelFormat) && blur_prepare_m4(cb, tex, r, tex.pixelFormat, buvb, vp, dw, dh, flipped, route);   // edge fill: the downsamples first, the whole-canvas draw in the pass below; the scratch holds the window's codes (tex's format)
     MTL4RenderPassDescriptor *rp = [MTL4RenderPassDescriptor new];
     rp.colorAttachments[0].texture = dst;
-    rp.colorAttachments[0].loadAction = full ? MTLLoadActionDontCare : MTLLoadActionClear;
+    rp.colorAttachments[0].loadAction = full || blur ? MTLLoadActionDontCare : MTLLoadActionClear;
     rp.colorAttachments[0].storeAction = MTLStoreActionStore;
     rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
     id<MTL4RenderCommandEncoder> en = [cb renderCommandEncoderWithDescriptor:rp];
@@ -33774,6 +34364,16 @@ static int present_encode_m4(id<MTL4CommandBuffer> cb, id<MTLTexture> src, id<MT
     [g_present_args setSamplerState:g_blit_samp.gpuResourceID atIndex:0];
     present_uniforms(uvb.contents, tex, r, flipped, route);
     at_addr(g_present_args, uvb.gpuAddress, 0, "present table slot", 1);
+    if (blur) {   // one draw over the whole canvas: the sharp picture in its rectangle, its edges extended into the bars
+        [en setArgumentTable:g_blur_args atStages:MTLRenderStageFragment];
+        [g_blur_args setTexture:tex.gpuResourceID atIndex:0]; [g_blur_args setTexture:g_blur_m4.eighth.gpuResourceID atIndex:1];
+        [g_blur_args setSamplerState:g_blit_samp.gpuResourceID atIndex:0];
+        at_addr(g_blur_args, buvb.gpuAddress, 0, "present edge table slot", 1); at_addr(g_blur_args, buvb.gpuAddress + 2 * PRESENT_UNIFORMS * sizeof(float), 1, "present edge table slot", 1);
+        [en setViewport:(MTLViewport){0, 0, dw, dh, 0, 1}]; [en setRenderPipelineState:present_edge_pipeline(dst.pixelFormat)];
+        [en drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        m4_end(en);
+        return up ? PRESENT_METALFX : PRESENT_STANDARD;
+    }
     [en setViewport:vp]; [en setRenderPipelineState:ps];
     [en drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     m4_end(en);
@@ -33787,15 +34387,17 @@ static int present_offscreen_m4_ex(id<MTLTexture> src, const int crop[4], id<MTL
     if (!al || !cb || !uvb) { MLOG("[RED] offscreen present: no command allocator or buffer"); return 0; }
     id<MTLTexture> raw = present_raw_src(src);
     fx_state fx = {0};
-    res_add(out); res_add(uvb); res_commit();
+    smaa_state sm = {0};   // the capture's own SMAA textures (DM_SMAA), as its scaler's are: the present thread's are in flight on its queue
+    id<MTLBuffer> smb = [g_dev newBufferWithLength:32 options:MTLResourceStorageModeShared];
+    res_add(out); res_add(uvb); res_add(smb); res_commit();
     [cb beginCommandBufferWithAllocator:al];
-    int kind = present_encode_m4(cb, raw, out, crop, uvb, use_fx ? &fx : NULL);
+    int kind = present_encode_m4(cb, raw, out, crop, uvb, nil, use_fx ? &fx : NULL, &sm, smb);   // no edge fill in a capture: the picture alone
     cb_end(cb, nil);
-    if (!kind) { res_remove(out); res_remove(uvb); res_remove(fx.in); res_remove(fx.out); return 0; }
+    if (!kind) { res_remove(out); res_remove(uvb); res_remove(smb); res_remove(fx.in); res_remove(fx.out); res_remove(sm.edges); res_remove(sm.weights); res_remove(sm.out); return 0; }
     MTL4CommitOptions *options = [MTL4CommitOptions new];
     [options addFeedbackHandler:^(id<MTL4CommitFeedback> f) {
         (void)al; (void)cb; (void)raw; (void)fx.sc;   // keep the Metal 4 commands, source view and scaler alive too
-        res_remove(out); res_remove(uvb); res_remove(fx.in); res_remove(fx.out);
+        res_remove(out); res_remove(uvb); res_remove(smb); res_remove(fx.in); res_remove(fx.out); res_remove(sm.edges); res_remove(sm.weights); res_remove(sm.out);
         if (f.error) { MLOG("[RED] offscreen present: %s", f.error.description.UTF8String); gpu_lost_check(f.error, "offscreen present"); }
         done(f.error ? PRESENT_FAILED : kind);
     }];
@@ -34070,7 +34672,7 @@ static int present_now(id<MTLTexture> src, uint64_t serial, double period, uint6
     [q waitForDrawable:dr];
     id<MTL4CommandBuffer> cb = g_present_cb[alloc_i];
     [cb beginCommandBufferWithAllocator:g_present_alloc4[alloc_i]];
-    int kind = present_encode_m4(cb, show, dr.texture, crop, g_present_uv[alloc_i], &g_fx_present);
+    int kind = present_encode_m4(cb, show, dr.texture, crop, g_present_uv[alloc_i], g_blur_uv[alloc_i], &g_fx_present, &g_smaa_present, smaa_par_buf(alloc_i));
     id<MTLResidencySet> drs = ((CAMetalLayer *)dr.layer).residencySet;   // the drawable's
     id<MTL4CommandBuffer> buffers[] = {cb};
     if (!kind) {

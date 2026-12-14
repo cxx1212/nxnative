@@ -4,6 +4,8 @@
 //   fs_hdr_itm   an 8-bit window into the RGBA16Float EDR drawable: sRGB decode, then BT.2446 Method A, a target luminance never below SDR's, applied in ICtCp (1.0 = the screen's SDR white)
 //   fs_pq_linear a PQ (BT.2100) window into the EDR drawable: PQ decode, divided by the paper white vi reports, so that white is EDR 1.0, BT.2020 to BT.709 (extended: no clip)
 //   fs_pq_to_sdr a PQ window into an 8-bit drawable or capture: PQ decode, / paper white, BT.2020 to BT.709, clipped to 1, sRGB encode
+//   fs_edge      the fitted picture with its bars filled (DM_PICTURE_FIT=blur/joycon, nvn_mtl.m present edge fill): the sharp picture in its rectangle and the fill in the
+//                bars, computed in the window's stored codes and converted by the route in Edge.rte (0 copy, 1 ITM, 2 PQ linear, 3 PQ to SDR), as the routes above
 // The inverse tone map and the PQ curves are ported from mtld3d (unix/unix/src/metal/present.msl); P_SDR follows BT.2446's formula for 100 nits (mtld3d's 5.4395 is 87 nits)
 #include <metal_stdlib>
 using namespace metal;
@@ -110,8 +112,8 @@ static float bt2446_a(float y_sdr, float4 u) {
 // primary can leave the gamut and is clipped at 0. The matrices assume BT.709 primaries, which the HDR layer (kCGColorSpaceExtendedLinearSRGB) shows as the SDR layer (kCGColorSpaceSRGB) shows its bytes. Alpha is 1:
 // the Switch's scan-out ignores the window's alpha. The numbers behind ITM_SMOOTH and the ranges: docs/reference/rendering.md, HDR output
 constant float ITM_SMOOTH = 0.12f;   // ln luminance: under the smallest gap of Method A over SDR at L_HDR 1000 for an 8-bit grey code (0.134 at code 1; wider above 1000)
-fragment float4 fs_hdr_itm(V in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant Crop& c [[buffer(0)]]) {
-    float3 lin = srgb_eotf(saturate(src_sample(in, t, s, c).rgb));
+static float4 itm_convert(float3 code, constant Crop& c) {
+    float3 lin = srgb_eotf(saturate(code));
     float w = c.pq.x, y = max(dot(lin, float3(0.2126f, 0.7152f, 0.0722f)), 1e-20f), ys = y * w, ya = max(bt2446_a(y, c.itm), 1e-30f);
     float k = clamp(c.itm.x / w - 1.0f, 0.0f, ITM_SMOOTH), a = log(ys), b = log(ya);
     if (b <= a - k) return float4(lin, 1);
@@ -120,11 +122,64 @@ fragment float4 fs_hdr_itm(V in [[stage_in]], texture2d<float> t [[texture(0)]],
     float3 ictcp = M_LMS_PQ_TO_ICTCP * pq_oetf(M_BT709_TO_LMS * (lin * w));
     return float4(max(M_LMS_TO_BT709 * pq_eotf(M_ICTCP_TO_LMS_PQ * (ictcp * r)), 0.0f) / w, 1);
 }
+fragment float4 fs_hdr_itm(V in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant Crop& c [[buffer(0)]]) { return itm_convert(src_sample(in, t, s, c).rgb, c); }
+static float4 pq_linear_convert(float3 code, constant Crop& c) { return float4(M_BT2020_TO_BT709 * (pq_eotf(code) / c.pq.x), 1); }
+static float4 pq_sdr_convert(float3 code, constant Crop& c) { return float4(srgb_oetf(saturate(M_BT2020_TO_BT709 * (pq_eotf(code) / c.pq.x))), 1); }
 // The PQ window in linear BT.709 values, which the HDR layer (kCGColorSpaceExtendedLinearSRGB, as for fs_hdr_itm) shows as the SDR present shows its bytes. A colour
 // outside BT.709 keeps its negative values, which the extended colour space shows as the colour the game drew
-fragment float4 fs_pq_linear(V in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant Crop& c [[buffer(0)]]) {
-    return float4(M_BT2020_TO_BT709 * (pq_eotf(src_sample(in, t, s, c).rgb) / c.pq.x), 1);
+fragment float4 fs_pq_linear(V in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant Crop& c [[buffer(0)]]) { return pq_linear_convert(src_sample(in, t, s, c).rgb, c); }
+fragment float4 fs_pq_to_sdr(V in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant Crop& c [[buffer(0)]]) { return pq_sdr_convert(src_sample(in, t, s, c).rgb, c); }
+
+// Edge fill (DM_PICTURE_FIT=blur): the bars around the fitted picture extend its edges instead of black, and the
+// picture's own pixels are untouched (inside its rectangle the sharp sample stands alone). In a bar the colour starts
+// as the frame's real edge column, its vertical detail continuous with the picture, the sample drifting a few picture
+// pixels inward over the first stretch of the bar; it then blends to a softened edge strip (the eighth-size
+// downsample, three taps along the edge) and darkens a little toward the screen's edge (nvn_mtl.m present edge fill).
+// The fill is computed in the window's stored codes (the sharp and edge samples are, and the Joy-Con colours are
+// written as sRGB codes and recoded for a PQ window), then converted by the present's route (rte.x), so a bar
+// beside an HDR picture takes the same conversion as the picture. The darkening and saturation of the edge strip
+// act on the codes, as they did on SDR codes; on PQ codes they read a little stronger, which the soft strip hides.
+struct Edge { float4 pic; float4 par; float4 par2; float4 bars; float4 eedg; float4 rte; };   // pic: the picture rectangle in canvas pixels; par: drift pixels, drift fraction of the bar, soft blend start/end (bar fraction); par2: darken at the screen edge, saturation, fill mode (1 edge fill, 2 Joy-Con), Joy-Con bezel width in canvas pixels; bars: left/right/top/bottom bar widths; eedg: the eighth texture's edge texel centres; rte: the route (0 copy, 1 ITM, 2 PQ linear, 3 PQ to SDR)
+static float3 edge_code(V in, texture2d<float> t, texture2d<float> te, sampler s, constant Crop& c, constant Edge& e) {
+    float2 p = in.p.xy;
+    V sv; sv.p = in.p; sv.uv = (p - e.pic.xy) / e.pic.zw;
+    float3 sharp = src_sample(sv, t, s, c).rgb;
+    float2 q = abs(p - (e.pic.xy + e.pic.zw * 0.5)) - e.pic.zw * 0.5;
+    float sd = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0);   // signed distance to the picture rectangle: negative inside
+    if (sd <= 0.0) return sharp;
+    if (e.par2.z > 1.5) {   // Joy-Con fill (DM_PICTURE_FIT=joycon): neon red left bar, neon blue right bar, black bezel at the seam, black above/below
+        if (sd < e.par2.w) return float3(0.04, 0.04, 0.05);
+        float2 odj = max(max(e.pic.xy - p, p - (e.pic.xy + e.pic.zw)), 0.0);
+        if (odj.x < odj.y) return float3(0.0, 0.0, 0.0);
+        float v = clamp(p.y / max(e.pic.y + e.pic.w + e.bars.w, 1.0), 0.0, 1.0);
+        float barw = max(p.x < e.pic.x ? e.bars.x : e.bars.y, 1.0);
+        float sheen = 0.94 + 0.10 * clamp(sd / barw, 0.0, 1.0);
+        float3 col = p.x < e.pic.x ? mix(float3(1.0, 0.33, 0.25), float3(0.88, 0.15, 0.11), v)
+                                   : mix(float3(0.13, 0.77, 0.94), float3(0.0, 0.59, 0.84), v);
+        col *= sheen;
+        if (e.rte.x > 1.5) col = pq_oetf(srgb_eotf(col) * c.pq.x);   // a PQ window: the sRGB colour at the paper white, in PQ codes
+        return col;
+    }
+    float2 od = max(max(e.pic.xy - p, p - (e.pic.xy + e.pic.zw)), 0.0);
+    float barw = max(od.x > 0.0 ? (p.x < e.pic.x ? e.bars.x : e.bars.y) : (p.y < e.pic.y ? e.bars.z : e.bars.w), 1.0);
+    float t01 = clamp(sd / barw, 0.0, 1.0);
+    float2 dir = float2(sv.uv.x < 0.0 ? 1.0 : sv.uv.x > 1.0 ? -1.0 : 0.0, sv.uv.y < 0.0 ? 1.0 : sv.uv.y > 1.0 ? -1.0 : 0.0);
+    float drift = min(sd / (e.par.y * barw), 1.0) * e.par.x;
+    V ev; ev.p = in.p; ev.uv = clamp(sv.uv, 0.0, 1.0) + dir * drift / e.pic.zw;
+    float3 edge_real = src_sample(ev, t, s, c).rgb;
+    float2 su = clamp(clamp(sv.uv, 0.0, 1.0), e.eedg.xy, e.eedg.zw);
+    float2 par = od.x >= od.y ? float2(0.0, 1.0 / te.get_height()) : float2(1.0 / te.get_width(), 0.0);
+    float3 soft = 0.5 * te.sample(s, su).rgb + 0.25 * te.sample(s, clamp(su + par, e.eedg.xy, e.eedg.zw)).rgb + 0.25 * te.sample(s, clamp(su - par, e.eedg.xy, e.eedg.zw)).rgb;
+    float3 col = mix(edge_real, soft, smoothstep(e.par.z, e.par.w, t01));
+    col *= mix(1.0, e.par2.x, t01);
+    float luma = dot(col, float3(0.299, 0.587, 0.114));
+    return mix(float3(luma), col, e.par2.y);
 }
-fragment float4 fs_pq_to_sdr(V in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant Crop& c [[buffer(0)]]) {
-    return float4(srgb_oetf(saturate(M_BT2020_TO_BT709 * (pq_eotf(src_sample(in, t, s, c).rgb) / c.pq.x))), 1);
+fragment float4 fs_edge(V in [[stage_in]], texture2d<float> t [[texture(0)]], texture2d<float> te [[texture(1)]], sampler s [[sampler(0)]], constant Crop& c [[buffer(0)]], constant Edge& e [[buffer(1)]]) {
+    float3 code = edge_code(in, t, te, s, c, e);
+    int route = int(e.rte.x + 0.5);
+    if (route == 1) return itm_convert(code, c);
+    if (route == 2) return pq_linear_convert(code, c);
+    if (route == 3) return pq_sdr_convert(code, c);
+    return float4(code, 1.0);
 }

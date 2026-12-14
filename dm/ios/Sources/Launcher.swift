@@ -10,6 +10,24 @@ import os
 
 private func info(_ key: String) -> Any? { Bundle.main.object(forInfoDictionaryKey: key) }
 
+/// The memory the system still lets this process take, in MiB (-1: not reported); front_ios.m dm_available_memory_mb. Declared here, not in the bridging header,
+/// so this file carries its own link to it
+@_silgen_name("dm_available_memory_mb") private func dmAvailableMemoryMB() -> Int32
+
+/// Documents/wide_fallback.txt (front_ios.m, hle_nvn.c): widescreen was turned off for safety; its reason= line says why ("freeze" or "crash")
+private func wideFallbackReason() -> String? {
+    if getenv("DM_WIDE_FALLBACK").map({ String(cString: $0) }) == "0" { return nil }
+    guard let doc = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first,
+          let text = try? String(contentsOf: doc.appendingPathComponent("wide_fallback.txt"), encoding: .utf8) else { return nil }
+    for line in text.split(separator: "\n") where line.hasPrefix("reason=") { return String(line.dropFirst("reason=".count)) }
+    return ""
+}
+
+private func clearWideFallback() {
+    guard let doc = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+    try? FileManager.default.removeItem(at: doc.appendingPathComponent("wide_fallback.txt"))
+}
+
 /// Cloud saves: an iCloud Drive folder shared with the Mac app (chosen in its settings window's
 /// Cloud saves row too). The host brings the save in from there when the game starts and
 /// sends it there after each save (dm/host/save_sync.h); the folder is a bookmark (CloudSaves.m).
@@ -22,11 +40,11 @@ private struct IOSCloudSavesRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            RowLabel(icon: "icloud", changed: !folder.isEmpty, changedHelp: "Cloud saves enabled") {
+            RowLabel(icon: "icloud", changed: !folder.isEmpty, changedHelp: "云存档已启用") {
                 HStack(spacing: 6) {
-                    Text("Cloud saves")
-                    InfoButton(title: "Cloud saves",
-                               text: "Choose a folder in iCloud Drive, and the same one in the Mac app's Cloud saves. The save comes in when the game starts and goes out after each save; a save that is replaced is kept in save-backups.")
+                    Text("云存档")
+                    InfoButton(title: "云存档",
+                               text: "在 iCloud 云盘中选择一个文件夹，并在 Mac 版的云存档中选择同一个。游戏开始时存档会被载入，每次存档后会被传出；被替换的存档会保留在 save-backups 中。")
                 }
                 if !folder.isEmpty {
                     Text((folder as NSString).lastPathComponent)
@@ -38,11 +56,11 @@ private struct IOSCloudSavesRow: View {
             }
             Spacer(minLength: 8)
             if folder.isEmpty {
-                Button("Choose Folder…", action: choose).disabled(checking)
+                Button("选择文件夹…", action: choose).disabled(checking)
             } else {
-                Menu("Change…") {
-                    Button("Choose Another Folder…", action: choose)
-                    Button("Turn Off Cloud Saves", role: .destructive, action: clear)
+                Menu("更改…") {
+                    Button("选择其他文件夹…", action: choose)
+                    Button("关闭云存档", role: .destructive, action: clear)
                 }
                 .disabled(checking)
                 .fixedSize()
@@ -55,6 +73,8 @@ private struct LauncherView: View {
     @ObservedObject var m: LauncherModel
     let play: () -> Void
     @State private var memory = os_proc_available_memory()
+    @State private var memoryMB = dmAvailableMemoryMB()
+    @State private var wideFallback = wideFallbackReason()
     @State private var inAdvanced = false
     @State private var checking = false
     @State private var check = 0   // which Play the running check is for: one the player went on from without it is dropped
@@ -103,42 +123,44 @@ private struct LauncherView: View {
             switch result {
             case .success(let url):
                 if dm_store_cloud_saves(url) {
-                    cloudNote = "Saved. The game uses this folder when you press Play."
+                    cloudNote = "已保存。按下开始游戏后，游戏将使用此文件夹。"
                     refreshCloudSaves()
                 } else {
-                    cloudNote = "That folder could not be remembered — try a different one."
+                    cloudNote = "无法记住该文件夹，请换一个试试。"
                 }
             case .failure(let error):
                 let ns = error as NSError
                 if error is CancellationError || (ns.domain == NSCocoaErrorDomain && ns.code == NSUserCancelledError) { return }
                 fputs("launcher: cloud-save folder picker failed: \(error.localizedDescription)\n", stderr)
-                cloudNote = "That folder could not be opened — try a different one."
+                cloudNote = "无法打开该文件夹，请换一个试试。"
             }
         }
         .confirmationDialog(SaveSyncReport.chooseTitle, isPresented: isAsking(.choose), titleVisibility: .visible, presenting: report) { r in
             Button(r.localLabel(here: "iPhone")) { go(r.localChoice) }
             Button(r.cloudLabel) { go(r.cloudChoice) }
-            Button("Cancel", role: .cancel) {}
+            Button("取消", role: .cancel) {}
         } message: { r in Text(r.chooseMessage(here: "iPhone")) }
         .confirmationDialog(SaveSyncReport.unreadableTitle, isPresented: isAsking(.unreadable), titleVisibility: .visible, presenting: report) { r in
-            Button("Play This iPhone's Save") { go("offline") }   // the mount does not wait for the cloud again
-            Button("Try Again") { DispatchQueue.main.async { start() } }
-            Button("Cancel", role: .cancel) {}
+            Button("使用这台 iPhone 的存档") { go("offline") }   // the mount does not wait for the cloud again
+            Button("重试") { DispatchQueue.main.async { start() } }
+            Button("取消", role: .cancel) {}
         } message: { r in Text(r.unreadableMessage(here: "iPhone")) }
         .confirmationDialog(SaveSyncReport.missingTitle, isPresented: isAsking(.missing), titleVisibility: .visible, presenting: report) { r in
-            Button("Try Again") { DispatchQueue.main.async { start() } }
-            Button("Play Without Sending") { go("offline") }   // this iPhone's save, not sent: the next start compares again
+            Button("重试") { DispatchQueue.main.async { start() } }
+            Button("不发送直接开始") { go("offline") }   // this iPhone's save, not sent: the next start compares again
             Button(r.sendLabel(here: "iPhone"), role: .destructive) { go(r.localChoice) }   // local:none
-            Button("Cancel", role: .cancel) {}
+            Button("取消", role: .cancel) {}
         } message: { r in Text(r.missingMessage(here: "iPhone")) }
         .task {
             while !Task.isCancelled {
                 memory = os_proc_available_memory()
+                memoryMB = dmAvailableMemoryMB()
                 try? await Task.sleep(for: .seconds(2))
             }
         }
         // Rotation turns the screen as soon as it is picked, before Play (front_ios.m dm_rotation_set); the saved pick at once when the screen shows
         .onAppear {
+            wideFallback = wideFallbackReason()
             refreshCloudSaves()
             LanPlay.follow(m)
             if let v = m.values["DM_ROTATION"] { dm_rotation_set(v) }
@@ -151,16 +173,16 @@ private struct LauncherView: View {
         var stale: ObjCBool = false
         cloudFolder = dm_cloud_saves_path(&stale) ?? ""
         if stale.boolValue && cloudFolder.isEmpty {
-            cloudNote = "The folder you chose before is no longer readable. Please choose it again."
+            cloudNote = "之前选择的文件夹已无法读取，请重新选择。"
         }
     }
 
     private func header(icon size: CGFloat) -> some View {
         VStack(spacing: size > 72 ? 14 : 8) {
             GameIcon(art: appIcon().map { Image(uiImage: $0) }, side: size)
-            Text((info("CFBundleDisplayName") as? String) ?? "Game")
+            Text((info("CFBundleDisplayName") as? String) ?? "游戏")
                 .font(.system(.title, design: .rounded).weight(.bold)).multilineTextAlignment(.center).lineLimit(3)
-            Text(([Self.publisher] + ["Ver. \((info("CFBundleShortVersionString") as? String) ?? "1.0")"]).compactMap { $0 }.joined(separator: " · "))
+            Text(([Self.publisher] + ["版本 \((info("CFBundleShortVersionString") as? String) ?? "1.0")"]).compactMap { $0 }.joined(separator: " · "))
                 .font(.callout).foregroundStyle(.secondary).lineLimit(1)
             playButton
         }
@@ -193,6 +215,21 @@ private struct LauncherView: View {
                         clear: { dm_clear_cloud_saves(); refreshCloudSaves(); cloudNote = "" }
                     )
                 }
+                if let reason = wideFallback {
+                    Box {
+                        HStack(spacing: 12) {
+                            RowLabel(icon: "arrow.uturn.backward", changed: true, changedHelp: "宽屏已自动关闭") {
+                                Text("宽屏已自动关闭")
+                                Text(reason == "freeze" ? "上次运行检测到画面冻结，宽屏已被自动关闭以保证稳定。重新启用后，下次开始游戏时生效。"
+                                     : reason == "crash" ? "上次运行崩溃时宽屏开启，宽屏已被自动关闭。重新启用后，下次开始游戏时生效。"
+                                     : "宽屏已被自动关闭以保证稳定。重新启用后，下次开始游戏时生效。")
+                                    .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 8)
+                            Button("重新启用宽屏") { clearWideFallback(); wideFallback = nil }
+                        }
+                    }
+                }
                 if PrewarmManifestUpdate.available || PrewarmUpload.available {
                     Box {
                         if PrewarmManifestUpdate.available { PrewarmManifestRow() }
@@ -204,10 +241,14 @@ private struct LauncherView: View {
                 }
                 Box {
                     HStack(spacing: 12) {
-                        RowLabel(icon: "memorychip") { Text("Memory available") }
+                        RowLabel(icon: "memorychip") { Text("可用内存") }
                         Spacer(minLength: 8)
                         Text(ByteCountFormatter.string(fromByteCount: Int64(memory), countStyle: .memory))
                             .monospacedDigit().foregroundStyle(.secondary)
+                    }
+                    if memoryMB >= 0 && memoryMB < 3072 {
+                        Text("内存上限偏低（约 \(String(format: "%.1f", Double(memoryMB) / 1024)) GB），游戏可能被系统关闭。建议用包含大内存权限的签名重装。")
+                            .font(.footnote).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
@@ -220,10 +261,10 @@ private struct LauncherView: View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Button(action: closeAdvanced) {
-                    Label("Back", systemImage: "chevron.left")
+                    Label("返回", systemImage: "chevron.left")
                 }
-                .accessibilityLabel("Back to game settings")
-                Text("Advanced settings").font(.headline).lineLimit(1)
+                .accessibilityLabel("返回游戏设置")
+                Text("高级设置").font(.headline).lineLimit(1)
                 Spacer(minLength: 8)
             }
             .padding(.horizontal, 16).padding(.vertical, 12)
@@ -238,13 +279,13 @@ private struct LauncherView: View {
 
     @ViewBuilder var playButton: some View {
         let button = Button(action: start) {
-            Label("Play", systemImage: "play.fill").font(.system(.title3, design: .rounded).weight(.semibold)).frame(maxWidth: 220)
+            Label("开始游戏", systemImage: "play.fill").font(.system(.title3, design: .rounded).weight(.semibold)).frame(maxWidth: 220)
         }.controlSize(.large).disabled(checking)
         if #available(iOS 26.0, *) { button.buttonStyle(.glassProminent) } else { button.buttonStyle(.borderedProminent) }
         if checking {
             VStack(spacing: 6) {
-                HStack(spacing: 6) { ProgressView(); Text("Checking the cloud save…").font(.callout).foregroundStyle(.secondary) }
-                Button("Play Without It") { check += 1; go("offline") }.font(.callout)
+                HStack(spacing: 6) { ProgressView(); Text("正在检查云存档…").font(.callout).foregroundStyle(.secondary) }
+                Button("没有它也开始") { check += 1; go("offline") }.font(.callout)
             }
         }
     }
