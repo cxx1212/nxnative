@@ -773,6 +773,8 @@ class Registry(unittest.TestCase):
             for kind in ('CUTS', 'OBS', 'FRAME_STEP', 'STUBS', 'CAPABILITIES'):
                 for bid in getattr(m, kind, {}):
                     self.assertIn(bid, own, f'{p}: {kind} of {bid}, which is no build of profile {p.parent.name}')
+                    if own[bid] == 'sdk' and bid in getattr(m, 'STUBS', {}):
+                        continue   # wider-screen sdk stubs live with their game: a slot of 0 runs the sdk's own instruction, so other games on this sdk build are unchanged
                     self.assertNotEqual(own[bid], 'sdk', f'{p}: {bid} is an sdk build; its patches go in dm/tools/sdk_patches.py')
 
     def test_sdk_file_names_sdk_builds(self):

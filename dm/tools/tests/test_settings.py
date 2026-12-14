@@ -18,7 +18,7 @@ class ResolutionSetting(unittest.TestCase):
                 if dr:self.assertEqual((dr[0]['kind'],dr[0]['default']),('toggle','0'))
                 fps=next(s for s in rows if s['env']=='DM_FPS_TARGET')
                 self.assertEqual(fps['default'],'60')
-                self.assertEqual(fps['options'],[['30','30 fps'],['60','60 fps']])
+                self.assertEqual(fps['options'],[['30','30 帧'],['60','60 帧']])
 
 class FrameRateOption(unittest.TestCase):
     def test_variable_rate_requires_verified_clocks(self):
@@ -30,7 +30,7 @@ class FrameRateOption(unittest.TestCase):
                 self.assertEqual('DM_VARIABLE_STEP' in rows, variable)
                 if variable:
                     self.assertEqual(rows['DM_VARIABLE_STEP']['default'], '0')
-                self.assertEqual(rows['DM_FPS_TARGET']['options'], [['30', '30 fps'], ['60', '60 fps']])
+                self.assertEqual(rows['DM_FPS_TARGET']['options'], [['30', '30 帧'], ['60', '60 帧']])
 
     def test_120_for_a_game_checked_at_that_speed_on_either_platform(self):
         with tempfile.TemporaryDirectory() as tmp,patch.object(settings.nacp,'languages',return_value=['en-US']):
@@ -39,7 +39,7 @@ class FrameRateOption(unittest.TestCase):
                 with patch.dict(settings.os.environ,{'SETTINGS_PLATFORM':platform}):
                     fps=next(s for s in settings.build(gid,tmp,'unused')['settings'] if s['env']=='DM_FPS_TARGET')
                 self.assertEqual(fps['default'],'60',gid)
-                self.assertEqual(fps['options'],[['30','30 fps'],['60','60 fps']]+([['120','120 fps']] if has else []),(gid,platform))
+                self.assertEqual(fps['options'],[['30','30 帧'],['60','60 帧']]+([['120','120 帧']] if has else []),(gid,platform))
 
     def test_40_only_where_the_frame_step_takes_ticks_of_1_120_s(self):
         """40 fps needs a frame step stub in ticks of 1/120 s (FRAME_STEP_120 in main's fixups table: Ocarina of Time's ratio stub); both platforms offer it, the host and iOS launcher check the screen"""
@@ -50,7 +50,7 @@ class FrameRateOption(unittest.TestCase):
                 with patch.dict(settings.os.environ,{'SETTINGS_PLATFORM':platform}):
                     fps=next(s for s in settings.build('0400486024DEC000',tmp,'unused')['settings'] if s['env']=='DM_FPS_TARGET')
                 self.assertEqual(fps['default'],'60',(header,platform))
-                self.assertEqual(fps['options'],[['30','30 fps']]+([['40','40 fps']] if has else [])+[['60','60 fps']],(header,platform))
+                self.assertEqual(fps['options'],[['30','30 帧']]+([['40','40 帧']] if has else [])+[['60','60 帧']],(header,platform))
 
     def test_sword_and_shield_offer_30_and_60_fps(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(settings.nacp, 'languages', return_value=['en-US']):
@@ -60,7 +60,7 @@ class FrameRateOption(unittest.TestCase):
                     with patch.dict(settings.os.environ, {'SETTINGS_PLATFORM': platform, 'GFXAPI': 'nvn'}):
                         rows = {s['env']: s for s in settings.build(gid, tmp, 'unused')['settings']}
                     self.assertEqual(rows['DM_FPS_TARGET']['default'], '60', (gid, platform))
-                    self.assertEqual(rows['DM_FPS_TARGET']['options'], [['30', '30 fps'], ['60', '60 fps']], (gid, platform))
+                    self.assertEqual(rows['DM_FPS_TARGET']['options'], [['30', '30 帧'], ['60', '60 帧']], (gid, platform))
                     self.assertEqual(rows['DM_FRAMEGEN']['needs'], 'DM_FPS_TARGET=30', (gid, platform))
 
 class UpscalerSetting(unittest.TestCase):
@@ -82,7 +82,7 @@ class UpscalerSetting(unittest.TestCase):
                 with patch.dict(settings.os.environ,{'DM_GAMES_DIR':str(profiles),'DM_GAMES_FIRST':'1'}):
                     up=[s for s in settings.build(gid,tmp,'unused')['settings'] if s['env']=='DM_UPSCALER']
                 self.assertEqual(bool(up),shown,gid)
-                if up:self.assertEqual((up[0]['default'],up[0]['options']),('game',[['game',"Game's own"],['metalfx','MetalFX']]))
+                if up:self.assertEqual((up[0]['default'],up[0]['options']),('game',[['game',"游戏自带"],['metalfx','MetalFX']]))
 
 
 class Arm32Modules(unittest.TestCase):

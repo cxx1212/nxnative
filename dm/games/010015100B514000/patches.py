@@ -1,57 +1,12 @@
 # Super Mario Bros. Wonder (010015100B514000): the rewriter's patches of this game's own builds. dm/tools/patch_nso.py loads every profile's patches.py and applies those of a module's NSO build ID;
-# CUTS, OBS and FRAME_STEP as described there ("Registered patches"). Patches of Nintendo SDK module builds are in dm/tools/sdk_patches.py; this profile's STUBS below patch its sdk build's display-size
-# constants for the wider screen (the host writes their replacement values into a slot block in the writable page after the key page, named by the WIDEN_SLOTS fixup)
+# CUTS, OBS and FRAME_STEP as described there ("Registered patches"). Patches of Nintendo SDK module builds are in dm/tools/sdk_patches.py; this profile's STUBS below patch its sdk build's display-size constants for the wider screen (slot block after the key page, WIDEN_SLOTS fixup)
 import struct
-from nso_asm import ADRP, B
+from nso_asm import (ADRP, B, Stub, LDRW, LDRS, CBZW, BCOND, FCMP0, FCMPR, FMUL, FSUB, FABS, FMAX,
+                     STRS_PRE, LDRS_POST, MOVW, MOVZW, MOVKW, FMOVW, FMOV1, SCVTF, FCVTZS, CMPW, CSELW, ADDW, FDIV)
 
 # Stub assembly helpers. Hand-written instruction words caused the first wide build's crash and three silent misreads (a byte-reversed
 # anchor block, LDR encodings with the wrong base register and offset), so every stub below is assembled from named encoders and
 # labels, and the build's acceptance check disassembles the patched output stub by stub
-def LDRW(t, n, off): return 0xB9400000 | ((off // 4) << 10) | (n << 5) | t          # ldr wt,[xn,#off]
-def LDRS(t, n, off): return 0xBD400000 | ((off // 4) << 10) | (n << 5) | t          # ldr st,[xn,#off]
-def CBZW(t, frm, to): return 0x34000000 | ((((to - frm) // 4) & 0x7FFFF) << 5) | t  # cbz wt,to
-def BCOND(cond, frm, to): return 0x54000000 | ((((to - frm) // 4) & 0x7FFFF) << 5) | cond   # b.cond to (eq 0, ne 1, hi 8, ls 9, ge 10, lt 11, gt 12, le 13)
-def FCMP0(s): return 0x1E202008 | (s << 5)                                          # fcmp ss,#0.0
-def FCMPR(a, b): return 0x1E202000 | (b << 16) | (a << 5)                           # fcmp sa,sb
-def FMUL(d, a, b): return 0x1E200800 | (b << 16) | (a << 5) | d                     # fmul sd,sa,sb
-def FSUB(d, a, b): return 0x1E203800 | (b << 16) | (a << 5) | d                     # fsub sd,sa,sb
-def FABS(d, a): return 0x1E20C000 | (a << 5) | d                                    # fabs sd,sa
-def FMAX(d, a, b): return 0x1E204800 | (b << 16) | (a << 5) | d                     # fmax sd,sa,sb
-def STRS_PRE(t, off): return 0xBC000000 | ((off & 0x1FF) << 12) | (3 << 10) | (31 << 5) | t   # str st,[sp,#off]!
-def LDRS_POST(t, off): return 0xBC400000 | ((off & 0x1FF) << 12) | (1 << 10) | (31 << 5) | t  # ldr st,[sp],#off
-def MOVW(d, m): return 0x2A0003E0 | (m << 16) | d                                   # mov wd,wm
-def MOVZW(d, imm16, hw=0): return 0x52800000 | (hw << 21) | (imm16 << 5) | d        # movz wd,#imm16,hw
-def MOVKW(d, imm16, hw=0): return 0x72800000 | (hw << 21) | (imm16 << 5) | d        # movk wd,#imm16,hw
-def FMOVW(s, w): return 0x1E270000 | (w << 5) | s                                   # fmov ss,ww
-def FMOV1(d): return 0x1E2E1000 | d                                                  # fmov sd,#1.0
-def SCVTF(d, w): return 0x1E220000 | (w << 5) | d                                   # scvtf sd,ww
-def FCVTZS(w, s): return 0x1E380000 | (s << 5) | w                                  # fcvtzs ww,ss
-def CMPW(n, imm): return 0x7100001F | (imm << 10) | (n << 5)                        # cmp wn,#imm
-def CSELW(d, n, m, cond): return 0x1A800000 | (m << 16) | (cond << 12) | (n << 5) | d   # csel wd,wn,wm,cond
-def ADDW(d, n, m): return 0x0B000000 | (m << 16) | (n << 5) | d                     # add wd,wn,wm
-def FDIV(d, a, b): return 0x1E201800 | (b << 16) | (a << 5) | d                     # fdiv sd,sa,sb
-
-class Stub:
-    # A stub assembled from words and labels: items are ('w', word), ('adrp', rd, target), ('b'/'cbz'/'bcond', ..., label)
-    def __init__(self, ctx):
-        self.ctx = ctx; self.items = []; self.labels = {}
-    def w(self, word): self.items.append(('w', word))
-    def adrp(self, rd, target): self.items.append(('adrp', rd, target))
-    def label(self, name): self.labels[name] = len(self.items)
-    def b(self, name): self.items.append(('b', name))
-    def cbz(self, t, name): self.items.append(('cbz', t, name))
-    def bcond(self, cond, name): self.items.append(('bcond', cond, name))
-    def emit_all(self):
-        start = self.ctx.here()
-        for i, it in enumerate(self.items):
-            at = start + 4 * i
-            if it[0] == 'w': self.ctx.emit(it[1])
-            elif it[0] == 'adrp': self.ctx.emit(ADRP(it[1], at, it[2]))
-            elif it[0] == 'b': self.ctx.emit(B(at, start + 4 * self.labels[it[1]]))
-            elif it[0] == 'cbz': self.ctx.emit(CBZW(it[1], at, start + 4 * self.labels[it[2]]))
-            elif it[0] == 'bcond': self.ctx.emit(BCOND(it[1], at, start + 4 * self.labels[it[2]]))
-        return start
-
 # Super Mario Bros. Wonder 1.2.1 (v327680): the render scale with the game's dynamic resolution, a picture of a wider screen's own
 # shape (DM_SCREEN_ASPECT above 16:9, loader.c's wide shape), and the launcher's four cheats as build-time stubs. The frame step is
 # the host's adaptive pacing (nvn_fstep.h: probe, payback, failed-trial rollback) over the game's own interval logic, which runs
@@ -67,9 +22,9 @@ class Stub:
 # first build's wide_calc anchor hooks are gone: with the layout space widened at the source they would shift edge widgets twice).
 # x16 is free at every site below (checked by disassembly: constant loads after calls, no x16 live across them); float stubs save
 # and restore s16/s17 around their scratch use
-S_K, S_F640, S_F960, S_F1280, S_F1920 = 0xE0, 0xE4, 0xE8, 0xEC, 0xF0
-S_I640, S_I1280, S_I1920, S_ASPCAP, S_FOVW, S_I1024 = 0xF4, 0xF8, 0xFC, 0x100, 0x104, 0x108
-S_R, S_TOL, S_W169, S_OW = 0x58, 0x60, 0x74, 0xA0   # the screen's ratio, the aspect tolerance, 16/9, the output width (loader.c)
+s_k, s_f640, s_f960, s_f1280, s_f1920 = 0xE0, 0xE4, 0xE8, 0xEC, 0xF0
+s_i640, s_i1280, s_i1920, s_aspcap, s_fovw, s_i1024 = 0xF4, 0xF8, 0xFC, 0x100, 0x104, 0x108
+s_r, s_tol, s_w169, s_ow = 0x58, 0x60, 0x74, 0xA0   # the screen's ratio, the aspect tolerance, 16/9, the output width (loader.c)
 
 def frame_step(ctx):
     here, emit, fs_site, fs_put, STATE = ctx.here, ctx.emit, ctx.site, ctx.put, ctx.state
@@ -89,7 +44,7 @@ def frame_step(ctx):
     st.w(0x1A8A111A)   # csel w26,w8,w10,ne (the original: the pass size, else the viewport's)
     st.cbz(25, 'back'); st.cbz(26, 'back')
     st.adrp(16, STATE); st.w(LDRS(0, 16, 0x10)); st.w(FCMP0(0)); st.bcond(13, 'back')   # render scale; not set: the game's size
-    st.w(LDRS(1, 16, S_R)); st.w(FCMP0(1)); st.bcond(12, 'have_r')
+    st.w(LDRS(1, 16, s_r)); st.w(FCMP0(1)); st.bcond(12, 'have_r')
     st.w(MOVZW(17, 0x8E39)); st.w(MOVKW(17, 0x3FE3, 1)); st.w(FMOVW(1, 17))   # 16/9
     st.label('have_r'); st.w(SCVTF(2, 26)); st.w(SCVTF(3, 25)); st.w(FDIV(2, 2, 3)); st.w(FSUB(2, 2, 1)); st.w(FABS(2, 2))
     st.w(MOVZW(17, 0xC28F)); st.w(MOVKW(17, 0x3CF5, 1)); st.w(FMOVW(3, 17))   # 0.03
@@ -110,7 +65,7 @@ def frame_step(ctx):
     # The render pass setup's size caps (1920x1080, refused silently past them): twice the output, so a wider pass and a
     # supersampled one are not refused. x16 is free (the function's entry; x3 is the size)
     ow = orig_word(0x771900, '1f011e71')
-    st = Stub(ctx); st.adrp(16, STATE); st.w(LDRW(16, 16, S_OW)); st.cbz(16, 'orig')
+    st = Stub(ctx); st.adrp(16, STATE); st.w(LDRW(16, 16, s_ow)); st.cbz(16, 'orig')
     st.w(ADDW(16, 16, 16)); st.w(0x6B10011F)   # cmp w8,w16 (twice the output width)
     st.b('back'); st.label('orig'); st.w(CMPW(8, 0xF00))   # 3840: twice 1920
     st.label('back'); st.items.append(('b', 'out')); st.label('out')
@@ -128,52 +83,52 @@ def frame_step(ctx):
         fs_put(site, [B(site, start)], why)
     # The window size the entry builds (1920 in the pair's high half): the original, then the host's width into the high half
     ow = orig_word(0x5B7F04, '08f0c0f2')
-    st = Stub(ctx); st.w(ow); st.adrp(16, STATE); st.w(LDRW(16, 16, S_OW)); st.cbz(16, 'back'); st.w(0xB3607E08)   # bfi x8,x16,#32,#32
+    st = Stub(ctx); st.w(ow); st.adrp(16, STATE); st.w(LDRW(16, 16, s_ow)); st.cbz(16, 'back'); st.w(0xB3607E08)   # bfi x8,x16,#32,#32
     st.label('back'); st.items.append(('b', 'out')); st.label('out')
     start = st.emit_all(); emit(B(here(), 0x5B7F08))
     fs_put(0x5B7F04, [B(0x5B7F04, start)], 'window size at the entry: 1920x1080 → the host\'s width')
     IMM = [
-        (0x106A68, '0884a852', S_F640, 8, 'layout half size 640.0 → the wider screen\'s'), (0x106A80, '088ea852', S_F960, 8, 'layout half size 960.0 → the wider screen\'s'),
-        (0x1C5398, '0894a852', S_F1280, 8, 'size 1280.0 → the handheld width'), (0x1C5514, '0894a852', S_F1280, 8, 'size 1280.0 → the handheld width'),
-        (0x3164F0, '0884a852', S_F640, 8, 'layout half size 640.0 → the wider screen\'s'),
-        (0x3AADF4, '18a080d2', S_I1280, 24, 'size 1280 → the handheld width'), (0x3AADF8, '1994a8d2', S_F1280, 25, 'size pair 1280.0 → the handheld width'),
-        (0x41E828, '0da080d2', S_I1280, 13, 'size 1280 → the handheld width'),
-        (0x48B0B4, '0884a852', S_F640, 8, 'layout half size 640.0 → the wider screen\'s'), (0x48B0C4, '088ea852', S_F960, 8, 'layout half size 960.0 → the wider screen\'s'),
-        (0x48C540, '0884a852', S_F640, 8, 'layout half size 640.0 → the wider screen\'s'), (0x48C550, '088ea852', S_F960, 8, 'layout half size 960.0 → the wider screen\'s'),
-        (0x4E9CE0, '0884a852', S_F640, 8, 'layout half size 640.0 → the wider screen\'s'), (0x4E9CE8, '088ea852', S_F960, 8, 'layout half size 960.0 → the wider screen\'s'),
-        (0x5106DC, '08a08052', S_I1280, 8, 'size 1280 → the handheld width'),
-        (0x56D7D0, '03f08052', S_I1920, 3, 'size 1920 → the output width'),
-        (0x5B7FE8, '0894a8d2', S_F1280, 8, 'the entry\'s (1280.0, 720.0) pair for the window creation → the handheld width'),
-        (0x6584E8, '08f080d2', S_I1920, 8, 'framework output size 1920x1080 → the output width'),
-        (0x658504, '08a080d2', S_I1280, 8, 'framework handheld size 1280x720 → the handheld width'),
-        (0x69B190, '08f080d2', S_I1920, 8, 'framework output size 1920x1080 → the output width'),
-        (0x69B19C, '08a080d2', S_I1280, 8, 'framework handheld size 1280x720 → the handheld width'),
-        (0x69B634, '09a080d2', S_I1280, 9, 'render descriptor default sizes 1280x720 → the handheld width'),
-        (0x6AA778, '0994a8d2', S_F1280, 9, 'size pair 1280.0 → the handheld width'),
-        (0x6AB7A8, '09a080d2', S_I1280, 9, 'size 1280 → the handheld width'),
-        (0x6AFA80, '02508052', S_I640, 2, 'size 640 → the wider screen\'s'), (0x6AFB44, '01508052', S_I640, 1, 'size 640 → the wider screen\'s'),
-        (0x6FEBAC, '0994a852', S_F1280, 9, 'size 1280.0 → the handheld width'),
-        (0x76C1A8, '08508052', S_I640, 8, 'size 640 → the wider screen\'s'),
-        (0x90D0B8, '089ea8d2', S_F1920, 8, 'size pair 1920.0 → the output width'),
-        (0x90D5B8, '0894a8d2', S_F1280, 8, 'size pair 1280.0 → the handheld width'),
-        (0x125BD1C, '488e8352', S_ASPCAP, 8, 'fixed-point aspect 16:9 → the screen\'s'),
-        (0x155BFDC, '0b8ea8d2', S_F960, 11, 'size pair 960.0 → the wider screen\'s'), (0x155C22C, '0b8ea8d2', S_F960, 11, 'size pair 960.0 → the wider screen\'s'),
-        (0x155C37C, '0b8ea8d2', S_F960, 11, 'size pair 960.0 → the wider screen\'s'), (0x155C4CC, '0b8ea8d2', S_F960, 11, 'size pair 960.0 → the wider screen\'s'),
-        (0x1BBB418, '0884a852', S_F640, 8, 'layout half size 640.0 → the wider screen\'s'), (0x1BBB49C, '0884a852', S_F640, 8, 'layout half size 640.0 → the wider screen\'s'),
-        (0x1C9AC5C, '0894a852', S_F1280, 8, 'size 1280.0 → the handheld width'), (0x1C9AC88, '0884a852', S_F640, 8, 'layout half size 640.0 → the wider screen\'s'),
-        (0x1D67D4C, '089ea852', S_F1920, 8, 'size 1920.0 → the output width'),
-        (0x1E94E64, '08a080d2', S_I1280, 8, 'size 1280 → the handheld width'),
-        (0x202070C, '488e8352', S_ASPCAP, 8, 'fixed-point aspect 16:9 → the screen\'s'), (0x2022DBC, '488e8352', S_ASPCAP, 8, 'fixed-point aspect 16:9 → the screen\'s'),
-        (0x202337C, '488e8352', S_ASPCAP, 8, 'fixed-point aspect 16:9 → the screen\'s'), (0x202343C, '488e8352', S_ASPCAP, 8, 'fixed-point aspect 16:9 → the screen\'s'),
-        (0x2023F04, '488e8352', S_ASPCAP, 8, 'fixed-point aspect 16:9 → the screen\'s'), (0x2024F5C, '488e8352', S_ASPCAP, 8, 'fixed-point aspect 16:9 → the screen\'s'),
-        (0x208C59C, '0894a852', S_F1280, 8, 'size 1280.0 → the handheld width'),
+        (0x106A68, '0884a852', s_f640, 8, 'layout half size 640.0 → the wider screen\'s'), (0x106A80, '088ea852', s_f960, 8, 'layout half size 960.0 → the wider screen\'s'),
+        (0x1C5398, '0894a852', s_f1280, 8, 'size 1280.0 → the handheld width'), (0x1C5514, '0894a852', s_f1280, 8, 'size 1280.0 → the handheld width'),
+        (0x3164F0, '0884a852', s_f640, 8, 'layout half size 640.0 → the wider screen\'s'),
+        (0x3AADF4, '18a080d2', s_i1280, 24, 'size 1280 → the handheld width'), (0x3AADF8, '1994a8d2', s_f1280, 25, 'size pair 1280.0 → the handheld width'),
+        (0x41E828, '0da080d2', s_i1280, 13, 'size 1280 → the handheld width'),
+        (0x48B0B4, '0884a852', s_f640, 8, 'layout half size 640.0 → the wider screen\'s'), (0x48B0C4, '088ea852', s_f960, 8, 'layout half size 960.0 → the wider screen\'s'),
+        (0x48C540, '0884a852', s_f640, 8, 'layout half size 640.0 → the wider screen\'s'), (0x48C550, '088ea852', s_f960, 8, 'layout half size 960.0 → the wider screen\'s'),
+        (0x4E9CE0, '0884a852', s_f640, 8, 'layout half size 640.0 → the wider screen\'s'), (0x4E9CE8, '088ea852', s_f960, 8, 'layout half size 960.0 → the wider screen\'s'),
+        (0x5106DC, '08a08052', s_i1280, 8, 'size 1280 → the handheld width'),
+        (0x56D7D0, '03f08052', s_i1920, 3, 'size 1920 → the output width'),
+        (0x5B7FE8, '0894a8d2', s_f1280, 8, 'the entry\'s (1280.0, 720.0) pair for the window creation → the handheld width'),
+        (0x6584E8, '08f080d2', s_i1920, 8, 'framework output size 1920x1080 → the output width'),
+        (0x658504, '08a080d2', s_i1280, 8, 'framework handheld size 1280x720 → the handheld width'),
+        (0x69B190, '08f080d2', s_i1920, 8, 'framework output size 1920x1080 → the output width'),
+        (0x69B19C, '08a080d2', s_i1280, 8, 'framework handheld size 1280x720 → the handheld width'),
+        (0x69B634, '09a080d2', s_i1280, 9, 'render descriptor default sizes 1280x720 → the handheld width'),
+        (0x6AA778, '0994a8d2', s_f1280, 9, 'size pair 1280.0 → the handheld width'),
+        (0x6AB7A8, '09a080d2', s_i1280, 9, 'size 1280 → the handheld width'),
+        (0x6AFA80, '02508052', s_i640, 2, 'size 640 → the wider screen\'s'), (0x6AFB44, '01508052', s_i640, 1, 'size 640 → the wider screen\'s'),
+        (0x6FEBAC, '0994a852', s_f1280, 9, 'size 1280.0 → the handheld width'),
+        (0x76C1A8, '08508052', s_i640, 8, 'size 640 → the wider screen\'s'),
+        (0x90D0B8, '089ea8d2', s_f1920, 8, 'size pair 1920.0 → the output width'),
+        (0x90D5B8, '0894a8d2', s_f1280, 8, 'size pair 1280.0 → the handheld width'),
+        (0x125BD1C, '488e8352', s_aspcap, 8, 'fixed-point aspect 16:9 → the screen\'s'),
+        (0x155BFDC, '0b8ea8d2', s_f960, 11, 'size pair 960.0 → the wider screen\'s'), (0x155C22C, '0b8ea8d2', s_f960, 11, 'size pair 960.0 → the wider screen\'s'),
+        (0x155C37C, '0b8ea8d2', s_f960, 11, 'size pair 960.0 → the wider screen\'s'), (0x155C4CC, '0b8ea8d2', s_f960, 11, 'size pair 960.0 → the wider screen\'s'),
+        (0x1BBB418, '0884a852', s_f640, 8, 'layout half size 640.0 → the wider screen\'s'), (0x1BBB49C, '0884a852', s_f640, 8, 'layout half size 640.0 → the wider screen\'s'),
+        (0x1C9AC5C, '0894a852', s_f1280, 8, 'size 1280.0 → the handheld width'), (0x1C9AC88, '0884a852', s_f640, 8, 'layout half size 640.0 → the wider screen\'s'),
+        (0x1D67D4C, '089ea852', s_f1920, 8, 'size 1920.0 → the output width'),
+        (0x1E94E64, '08a080d2', s_i1280, 8, 'size 1280 → the handheld width'),
+        (0x202070C, '488e8352', s_aspcap, 8, 'fixed-point aspect 16:9 → the screen\'s'), (0x2022DBC, '488e8352', s_aspcap, 8, 'fixed-point aspect 16:9 → the screen\'s'),
+        (0x202337C, '488e8352', s_aspcap, 8, 'fixed-point aspect 16:9 → the screen\'s'), (0x202343C, '488e8352', s_aspcap, 8, 'fixed-point aspect 16:9 → the screen\'s'),
+        (0x2023F04, '488e8352', s_aspcap, 8, 'fixed-point aspect 16:9 → the screen\'s'), (0x2024F5C, '488e8352', s_aspcap, 8, 'fixed-point aspect 16:9 → the screen\'s'),
+        (0x208C59C, '0894a852', s_f1280, 8, 'size 1280.0 → the handheld width'),
     ]
     for site, orig, slot, rd, why in IMM: imm(site, orig, slot, rd, why)
     # Size pairs loaded from an object (the layout design size at +0x28, a size cap at +0x50): the width component takes the width
     # factor k, so the layout space itself is the wider screen's. s17 is the scratch, saved and restored
     def pair(site, orig, wa, why):
         ow = orig_word(site, orig)
-        st = Stub(ctx); st.w(ow); st.w(STRS_PRE(17, -16)); st.adrp(16, STATE); st.w(LDRS(17, 16, S_K)); st.w(FCMP0(17)); st.bcond(13, 'done')
+        st = Stub(ctx); st.w(ow); st.w(STRS_PRE(17, -16)); st.adrp(16, STATE); st.w(LDRS(17, 16, s_k)); st.w(FCMP0(17)); st.bcond(13, 'done')
         st.w(FMUL(wa, wa, 17)); st.label('done'); st.w(LDRS_POST(17, 16)); st.items.append(('b', 'out')); st.label('out')
         start = st.emit_all(); emit(B(here(), site + 4))
         fs_put(site, [B(site, start)], why)
@@ -188,10 +143,10 @@ def frame_step(ctx):
     # is on; any other ratio (shadow maps, captures, textures) keeps its own. s16/s17 are the scratch, saved and restored
     def asp_check(st, sreg):
         st.w(STRS_PRE(16, -16)); st.w(STRS_PRE(17, -16)); st.adrp(16, STATE)
-        st.w(LDRS(16, 16, S_R)); st.w(FCMP0(16)); st.bcond(13, 'done')
-        st.w(LDRS(17, 16, S_W169)); st.w(FSUB(17, sreg, 17)); st.w(FABS(17, 17))
-        st.w(LDRS(16, 16, S_TOL)); st.w(FCMPR(17, 16)); st.bcond(10, 'done')
-        st.w(LDRS(sreg, 16, S_R))
+        st.w(LDRS(16, 16, s_r)); st.w(FCMP0(16)); st.bcond(13, 'done')
+        st.w(LDRS(17, 16, s_w169)); st.w(FSUB(17, sreg, 17)); st.w(FABS(17, 17))
+        st.w(LDRS(16, 16, s_tol)); st.w(FCMPR(17, 16)); st.bcond(10, 'done')
+        st.w(LDRS(sreg, 16, s_r))
         st.label('done'); st.w(LDRS_POST(17, 16)); st.w(LDRS_POST(16, 16))
     def asp_after(site, orig, sreg, why):
         ow = orig_word(site, orig)
@@ -220,7 +175,7 @@ def frame_step(ctx):
     # constant at main+0x2aeedb4, loaded at main+0x2e2b48): the wide shape takes the host's field-of-view value (state +0x104,
     # DM_WIDE_FOV, default 17.0) and the screen's ratio, so the wider view also sits a little farther back; 0 keeps the game's
     ow = orig_word(0x2E2B30, '01f0251e')
-    st = Stub(ctx); st.adrp(16, STATE); st.w(LDRS(1, 16, S_FOVW)); st.w(FCMP0(1)); st.bcond(12, 'back'); st.w(ow)
+    st = Stub(ctx); st.adrp(16, STATE); st.w(LDRS(1, 16, s_fovw)); st.w(FCMP0(1)); st.bcond(12, 'back'); st.w(ow)
     st.label('back'); st.items.append(('b', 'out')); st.label('out')
     start = st.emit_all(); emit(B(here(), 0x2E2B34))
     fs_put(0x2E2B30, [B(0x2E2B30, start)], 'ortho frustum vertical extent: the wide shape\'s field of view (DM_WIDE_FOV)')
@@ -251,14 +206,23 @@ FRAME_STEP = {'ff773e90972d544eb79406eaa65396d5': frame_step}
 # replacements from a slot block in the writable page after the key page (ctx.widen_slots, reserved by patch_nso: the stub area
 # itself is read-only execute, and the host's write there crashed with SIGBUS); the host writes it (loader.c, the WIDEN_SLOTS
 # fixup) with the same values as main's state-page slots, and a slot of 0 runs the sdk's own instruction. Heights keep their instructions
+
+
+# The sdk build's display-size constants (nn::vi defaults: 1280x720 sizes and one aspect computation). The stubs read their
+# replacements from a slot block in the writable page after the key page (ctx.widen_slots, reserved by patch_nso: the stub area
+# itself is read-only execute, and the host's write there crashed with SIGBUS); the host writes it (loader.c, the WIDEN_SLOTS
+# fixup) with the same values as main's state-page slots, and a slot of 0 runs the sdk's own instruction, so another game
+# shipping this sdk build keeps Nintendo's behaviour until the host writes the wider screen's values. Heights keep their
+# instructions. Registered here rather than sdk_patches.py because the sites are this game's wider-screen design, not an
+# SDK-wide fix; the registry test carries the same exception
 def sdk_widen(ctx):
     here, emit = ctx.here, ctx.emit
-    BLOCK = ctx.widen_slots   # I1280, F640, I1024, ratio, tolerance, 16/9
-    assert BLOCK, 'widen slot page not reserved'
+    block = ctx.widen_slots   # I1280, F640, I1024, ratio, tolerance, 16/9
+    assert block, 'widen slot page not reserved'
     ctx.widen_slots_used = True
     def imm(site, orig, rel, rd, why):
         ctx.site(site, orig); ow = struct.unpack('<I', bytes.fromhex(orig))[0]
-        st = Stub(ctx); st.adrp(16, BLOCK); st.w(LDRW(rd, 16, (BLOCK & 0xFFF) + rel)); st.cbz(rd, 'orig'); st.b('back')
+        st = Stub(ctx); st.adrp(16, block); st.w(LDRW(rd, 16, (block & 0xFFF) + rel)); st.cbz(rd, 'orig'); st.b('back')
         st.label('orig'); st.w(ow); st.label('back'); st.items.append(('b', 'out')); st.label('out')
         start = st.emit_all(); emit(B(here(), site + 4))
         ctx.put(site, [B(site, start)], why)
@@ -278,11 +242,11 @@ def sdk_widen(ctx):
         imm(site, orig, rel, rd, why)
     # The display aspect from its size pair: 16:9 takes the screen's ratio
     ctx.site(0x134C0, '0018211e')
-    st = Stub(ctx); st.w(0x1E211800); st.w(STRS_PRE(16, -16)); st.w(STRS_PRE(17, -16)); st.adrp(16, BLOCK)
-    st.w(LDRS(16, 16, (BLOCK & 0xFFF) + 0x0C)); st.w(FCMP0(16)); st.bcond(13, 'done')
-    st.w(LDRS(17, 16, (BLOCK & 0xFFF) + 0x14)); st.w(FSUB(17, 0, 17)); st.w(FABS(17, 17))
-    st.w(LDRS(16, 16, (BLOCK & 0xFFF) + 0x10)); st.w(FCMPR(17, 16)); st.bcond(10, 'done')
-    st.w(LDRS(0, 16, (BLOCK & 0xFFF) + 0x0C))
+    st = Stub(ctx); st.w(0x1E211800); st.w(STRS_PRE(16, -16)); st.w(STRS_PRE(17, -16)); st.adrp(16, block)
+    st.w(LDRS(16, 16, (block & 0xFFF) + 0x0C)); st.w(FCMP0(16)); st.bcond(13, 'done')
+    st.w(LDRS(17, 16, (block & 0xFFF) + 0x14)); st.w(FSUB(17, 0, 17)); st.w(FABS(17, 17))
+    st.w(LDRS(16, 16, (block & 0xFFF) + 0x10)); st.w(FCMPR(17, 16)); st.bcond(10, 'done')
+    st.w(LDRS(0, 16, (block & 0xFFF) + 0x0C))
     st.label('done'); st.w(LDRS_POST(17, 16)); st.w(LDRS_POST(16, 16)); st.items.append(('b', 'out')); st.label('out')
     start = st.emit_all(); emit(B(here(), 0x134C4))
     ctx.put(0x134C0, [B(0x134C0, start)], 'display aspect: 16:9 takes the wider screen\'s ratio')
