@@ -1,7 +1,7 @@
 # One Piece: Pirate Warriors 4 (010089C00DA6A000): the rewriter's patches of this game's own builds. dm/tools/patch_nso.py loads every profile's patches.py and applies those of a module's NSO build ID;
 # CUTS, OBS and FRAME_STEP as described there ("Registered patches"). Patches of Nintendo SDK module builds are in dm/tools/sdk_patches.py
 import struct
-from nso_asm import ADRP, B, Stub, LDRW, CBZW, MOVZW, STP_PRE, LDP_POST
+from nso_asm import ADRP, B, Stub, LDRW, LDRS, CBZW, MOVZW, STP_PRE, LDP_POST, FCMP0, FCMPR, FMUL, FMOV1
 
 # 1.8.7 (v1179648): the launcher's fourteen cheats as build-time stubs. The cheats are the published Atmosphere cheat file
 # for this build (build ID D50E5061674139A1, which is this main's build ID): code-cave bodies called from hooks in main,
@@ -111,6 +111,24 @@ def frame_step(ctx):
     emit(POP1617); emit(B(here(), 0xEC3438))
     emit(POP1617); emit(B(here(), 0xEC344C))
     fs_put(0xEC3434, [B(0xEC3434, start)], '60 fps: the frame task step is the fixed 1/60, not the measured dt')
+    # The render scale (state +0x10, float written by the loader: DM_RENDER_SCALE, 1.0 by default). KTGL sizes its 3D
+    # views from a base size times a scale: the setter at main+0x49bd40 stores {scale, scale, 1600, 900} into the
+    # graphics object (+0x240/+0x244 floats, +0x248/+0x24c ints), called from the scene state machine
+    # (main+0x217f10, main+0x218350) with the scale from main+0x24a4e0 (1.0, or 0.8 / 0.68 by mode and perf flags;
+    # the iPhone sessions measured 1600x900 render targets in both modes, the scale staying 1.0). The stub multiplies
+    # both scales by the host's factor, so 1.0 keeps the game's size and its own scaling, and 0.75 renders 1200x675
+    # (960x540 at the game's 0.8, 816x459 at 0.68). s2, s3, x16 and the flags are dead at the setter (a leaf whose
+    # arguments are s0/s1/w1/w2/x0; FP v0-v7 are caller-saved, and no branch lands inside it)
+    ow = orig_word(0x49BD40, '004002bd')
+    st = Stub(ctx)
+    st.adrp(16, STATE); st.w(LDRS(2, 16, 0x10)); st.w(FCMP0(2)); st.bcond(13, 'orig')   # render scale; not set (<= 0): the game's scale
+    st.w(FMOV1(3)); st.w(FCMPR(2, 3)); st.bcond(0, 'orig')                              # 1.0: the game's scale
+    st.w(FMUL(0, 0, 2)); st.w(FMUL(1, 1, 2))                                            # the host's factor on both axes
+    st.label('orig'); st.w(ow)
+    st.items.append(('b', 'out')); st.label('out')
+    start = st.emit_all(); emit(B(here(), 0x49BD44))
+    fs_put(0x49BD40, [B(0x49BD40, start)], 'render scale: the KTGL view scale times the host render scale (state +0x10; 1.0 = the game\'s 1600x900)')
+    ctx.render_scale = 1
     ctx.capabilities.add('OPW4_CHEATS')
 
 FRAME_STEP = {'d50e5061674139a110c499067b2933c2': frame_step}
@@ -124,4 +142,7 @@ BINDING = [
     {'what': 'the 60 Hz selection stubs (the frame-rate mode, the frame task divisor and step, the FrameParam rate)', 'now': 'build', 'goal': 'build', 'purpose': 'frame rate',
      'why': "the mode table, its selectors and the frame task are this build's fixed addresses; the stubs assert the original bytes, and at a 30 fps target they run the original instructions, so the selection is the launcher's frame-rate choice",
      'checked': '1.8.7 main: the mode table at 0x165acd0, setMode and its two callers, the frame task wait and step selection, and the present-interval chain read by disassembly (the scene step field\'s writer not traced, bypassed by the stub)'},
+    {'what': 'the render scale stub (the KTGL view scale setter at 0x49bd40, multiplied by the host render scale)', 'now': 'build', 'goal': 'build', 'purpose': 'rendering',
+     'why': "the setter, its four call sites and the scale producer are this build's fixed addresses; the stub asserts the setter's original bytes, and at a host scale of 1.0 it runs the original store, so the game's own scaling (1.0 / 0.8 / 0.68 over the 1600x900 base) is kept whole",
+     'checked': '1.8.7 main: the setter at 0x49bd40 and its four callers (0x217f54, 0x218574, 0x218660, 0x2186e4), the scale producer at 0x24a4e0 and its 1.0 / 0.8 / 0.68 constants, and the device config size at 0x27e4e4 read by disassembly; iPhone first-test logs show 1600x900 render targets in both modes'},
 ]

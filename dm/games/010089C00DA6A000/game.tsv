@@ -37,6 +37,18 @@ sys_resource	0x0
 # publishes them with nvnMemoryPoolFlushMappedRange; without the upload the movies stay black.
 tex_flush_upload	on
 
+# ---- Graphics ----
+# The 3D views' base size, docked then handheld (README.md, Render scale): KTGL sizes its views from a 1600x900 base
+# times its own scale (1.0 / 0.8 / 0.68; patches.py render scale stub at the scale setter, main+0x49bd40). The iPhone
+# sessions measured 1600x900 render targets in both modes, so the base is the same docked and handheld
+render_base	1600x900 1600x900
+# Tested defaults for this game (iPhone 15 Pro first test, 2026-12-21): at render scale 1.0 the crowd battles ran
+# 44-48 fps (GPU p50 16.5 ms, spikes to 78 ms, submit p95 16 ms) and even the 30 fps cap dropped 29-41% of frames;
+# 0.75 renders 1200x675 (56% of the pixels). MTL4 pipelines on: the pipeline archive and hybrid pipelines (v1
+# shipped the launcher default off, as Mario Wonder's final3 did)
+render_scale	0.75
+pso_mtl4	on
+
 # ---- Presentation ----
 # The Switch version steps its game a fixed amount per update at 30 fps in battle: a KIDS task waits out 1/30 s and
 # the battle scenes select the 30 Hz entry of the game's own frame-rate mode table (Persona 5 Strikers, same engine
