@@ -38,12 +38,14 @@ sys_resource	0x0
 tex_flush_upload	on
 
 # ---- Presentation ----
-# The Switch version steps its game a fixed amount per update at 30 fps: a KIDS task waits out 1/30 s (Persona 5
-# Strikers, same engine and SDK: changing only the present policy left its update task at 30 Hz). This build's
-# FRAME_STEP (patches.py) installs only the launcher cheat stubs and paces nothing itself, so the cap is the game's
-# own 30; selecting the game's 60 Hz settings the way Persona 5 Strikers does is open (README.md "Frame rate").
-# 0 = the Switch original
-fps_target	30
+# The Switch version steps its game a fixed amount per update at 30 fps in battle: a KIDS task waits out 1/30 s and
+# the battle scenes select the 30 Hz entry of the game's own frame-rate mode table (Persona 5 Strikers, same engine
+# and SDK: changing only the present policy left its update task at 30 Hz). This build's FRAME_STEP (patches.py)
+# selects the game's 60 Hz mode the way Persona 5 Strikers does, gated on this target: at 60 the battle scenes keep
+# the 60 Hz mode and the KIDS task steps a fixed 1/60; at 30 the game's own instructions run and the original timing
+# is kept whole. The launcher's frame-rate choice (DM_FPS_TARGET) overrides this default, so 60 switches back to 30
+# at launch without a rebuild (README.md "Frame rate").
+fps_target	60
 # The updates do not wait for the presents, so holding late frames only paces the screen (Age of Calamity).
 fps_hold	off
 # KTGL binds whole mesh pools and its soldiers' attributes feed integer shader inputs (Age of Calamity: millions of

@@ -14,7 +14,7 @@ Bring-up in progress: profile and cheat stubs written from the 1.8.7 files, firs
 
 ## Frame rate
 
-The Switch version steps its game a fixed amount per update at 30 fps: a KIDS task waits out 1/30 s. Persona 5 Strikers (same engine, same SDK) showed that changing only the host present policy or the KTGL interval leaves such an update task at 30 Hz, and its profile selects the game's own 60 Hz settings instead. This build's `FRAME_STEP` ([patches.py](patches.py)) installs only the cheat stubs and paces nothing, so the cap is the game's own 30 (`fps_target 30`, `fps_hold off`: the updates do not wait for the presents). Selecting this game's 60 Hz settings the way Persona 5 Strikers does — its KIDS task, frame-rate block and counter writers — is open; the Age of Calamity frame-step fingerprints do not match this main.
+The Switch version steps its game a fixed amount per update at 30 fps in battle: a KIDS task waits out 1/30 s, and the battle scenes select the 30 Hz entry of the game's own frame-rate mode table (`main+0x165acd0`: mode 0 = 60 Hz, step 1/60, present interval 1, counter step 1; mode 1 = 30 Hz, step 1/30, interval 2, counter step 2). Persona 5 Strikers (same engine, same SDK) showed that changing only the host present policy or the KTGL interval leaves such an update task at 30 Hz, and its profile selects the game's own 60 Hz settings instead. This build's `FRAME_STEP` ([patches.py](patches.py)) does the same, gated on the launcher's frame-rate target (`fps_target 60`, `fps_hold off`: the updates do not wait for the presents): at 60 the battle scenes keep mode 0 — so the present interval, counter step, dt clamp and frame-unit counters all take their 60 Hz values from the table — and the KIDS task's wait divisor and clock step are pinned to 60 and a fixed 1/60 (Age of Calamity's fixed-step model; the scene step field the task would otherwise read has no traced writer and is bypassed). At 30 the stubs run the game's own instructions, so the original 30 Hz timing is kept whole: the launcher's 帧率 choice switches between the two at launch, no rebuild. What static analysis could not settle, for the first device test: the FrameParam rate convention (fps−1, from the task's `csinc`; a 1.7% fast game would mean fps itself, one word), and whether event/cutscene counters follow the counter step (no 30 fps hard-coded counter was found; a double-speed cutscene would need Age of Calamity's halving stub).
 
 ## Cheats
 
@@ -27,5 +27,5 @@ Point [`scripts/build_ipa_from_nsp.py`](../../../scripts/build_ipa_from_nsp.py) 
 ## Open
 
 - First iPhone test: boot, title, first battle, movies, DLC notices, save/load.
-- The 60 Hz selection above; until then the game runs at its own 30 fps.
+- The 60 Hz selection above at 60 first (game speed against the wall clock, frame intervals, cutscene length, the timer cheats), then at 30 for the original timing.
 - Battle performance with full crowds (the musou risk): Age of Calamity's iPhone battles measured GPU p50 14–16 ms with thermal drops.

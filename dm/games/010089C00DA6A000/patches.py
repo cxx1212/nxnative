@@ -1,7 +1,7 @@
 # One Piece: Pirate Warriors 4 (010089C00DA6A000): the rewriter's patches of this game's own builds. dm/tools/patch_nso.py loads every profile's patches.py and applies those of a module's NSO build ID;
 # CUTS, OBS and FRAME_STEP as described there ("Registered patches"). Patches of Nintendo SDK module builds are in dm/tools/sdk_patches.py
 import struct
-from nso_asm import ADRP, B, Stub, LDRW
+from nso_asm import ADRP, B, Stub, LDRW, CBZW, MOVZW, STP_PRE, LDP_POST
 
 # 1.8.7 (v1179648): the launcher's fourteen cheats as build-time stubs. The cheats are the published Atmosphere cheat file
 # for this build (build ID D50E5061674139A1, which is this main's build ID): code-cave bodies called from hooks in main,
@@ -19,8 +19,8 @@ from nso_asm import ADRP, B, Stub, LDRW
 # final branch back ever runs, a no-op); read in order they are mov w14,#777 / strh w14,[x12,x9,lsl #1] / the hook's
 # own ldrh w12,[x12,x9,lsl #1] / branch back, which is the stub below (the fifth word is dead). The one-hit-break
 # cave clobbers x20, which its hook's function still uses (main+0x375f0 loads through it); the stub saves and
-# restores x20 around that body. The frame step paces nothing: the game's KIDS task waits out 1/30 s itself, so the
-# cap stays the game's 30 until its 60 Hz settings are selected the way Persona 5 Strikers does (README.md).
+# restores x20 around that body. After the cheats, the frame step selects the game's own 60 Hz timing mode the way
+# Persona 5 Strikers does, gated on the launcher's frame-rate target so 30 stays one switch away (README.md).
 def frame_step(ctx):
     here, emit, fs_site, fs_put, STATE = ctx.here, ctx.emit, ctx.site, ctx.put, ctx.state
     PUSH16, POP16, RET = 0xF81F0FF0, 0xF84107F0, 0xD65F03C0   # str x16,[sp,#-16]! / ldr x16,[sp],#16 / ret
@@ -71,6 +71,46 @@ def frame_step(ctx):
           'cheat (launcher switch 13): task time under 7 s: an elapsed time of 7.0 s or more ([x8+0x10]) is zeroed before it is read')
     cheat(14, 0x39DFE4, '011040bd', [0xA93E1FE6, 0x52A87A46, 0xB9401007, 0x6B0600FF, 0x5400006A, 0x52A882C6, 0xB9001006, 0xBD401001, 0xA97E1FE6],
           'cheat (launcher switch 14): infinite countdown: a remaining time under 420 s ([x0+0x10]) is raised to 600 s before it is read')
+    # The 60 Hz selection, switchable at launch through the frame-rate target: the stubs read the host's target
+    # (state +0x0, the float DM_FPS_TARGET / fps_target writes there) and run the 60 Hz word only at 60; at 30 the
+    # game's own instruction runs, so the original 30 Hz timing is kept whole. The game has its own frame-rate mode
+    # table (main+0x165acd0, entries {fps, step, interval, counterStep, maxDt}: mode 0 = 60 Hz, step 1/60, interval
+    # 1, counter step 1; mode 1 = 30 Hz, step 1/30, interval 2, counter step 2); battle scenes select mode 1 at
+    # 0x22b434 and everything else (the present interval through applyInterval, the counter step, the dt clamp, the
+    # frame-unit counters) derives from the mode, so keeping mode 0 selects 60 Hz the way Persona 5 Strikers does.
+    # The KIDS frame task (0xec3150) waits freq/(fps+1) from its FrameParam (the stored fps-1 convention: csinc adds
+    # 1) and steps the clock by a scene step field ([x21+0x34]) whose writer was not traced; the task stubs pin the
+    # divisor to 60 and the step to the fixed 1/60 (Age of Calamity's fixed-step model), bypassing that field. The
+    # wrapper saves x16/x17 and sets no flags (eor + cbz), so a site keeps its registers and flags either way; the
+    # sites' own destination registers (w1, w8) are written by both paths, as the original instructions write them.
+    PUSH1617, POP1617 = STP_PRE(16, 17, 31, -16), LDP_POST(16, 17, 31, 16)
+    def fps_head():
+        emit(PUSH1617); emit(ADRP(16, here(), STATE)); emit(LDRW(16, 16, 0)); emit(MOVZW(17, 0x4270, 1))
+        emit(0x4A000000 | (17 << 16) | (16 << 5) | 16)   # eor w16, w16, w17: zero exactly at a 60 fps target (60.0f = 0x42700000)
+    def fps_word(site, orig, word60, why):
+        ow = orig_word(site, orig)
+        start = here(); fps_head()
+        emit(CBZW(16, here(), start + 36)); emit(POP1617); emit(ow); emit(B(here(), site + 4))
+        emit(POP1617); emit(word60); emit(B(here(), site + 4))
+        fs_put(site, [B(site, start)], why)
+    fps_word(0x22B434, 'e1030032', 0x2A1F03E1, '60 fps (frame-rate target 60): battle scenes select frame-rate mode 0 (60 Hz) instead of mode 1 (30 Hz)')
+    fps_word(0xEC3358, 'c83240b9', 0x52800768, '60 fps: the frame task wait divisor is 60 (mov w8, #59; the stored fps-1 convention, csinc adds 1)')
+    fps_word(0x888B34, '080140b9', 0x52800768, '60 fps: FrameParam FramePerSecond is 59 (fps-1) regardless of scene data')
+    # 0xec341c: cbz x21, 0xec3430 (skip the scene step field when there is none) becomes unconditional at 60
+    fs_site(0xEC341C, 'b50000b4')
+    start = here(); fps_head()
+    emit(CBZW(16, here(), start + 36)); emit(0xB4000000 | ((((start + 36 - here()) // 4) & 0x7FFFF) << 5) | 21)   # cbz x21, the 60 Hz exit
+    emit(POP1617); emit(B(here(), 0xEC3420))
+    emit(POP1617); emit(B(here(), 0xEC3430))
+    fs_put(0xEC341C, [B(0xEC341C, start)], '60 fps: the frame task step skips the scene step field [x21+0x34] (its writer was not traced)')
+    # 0xec3434: tbnz w25, #0, 0xec344c (the fixed-step path) becomes unconditional at 60
+    fs_site(0xEC3434, 'd9000037')
+    start = here(); fps_head()
+    emit(CBZW(16, here(), start + 44)); emit(0x12000000 | (25 << 5) | 16)   # and w16, w25, #1: the tbnz test without flags
+    emit(CBZW(16, here(), start + 36)); emit(B(here(), start + 44))
+    emit(POP1617); emit(B(here(), 0xEC3438))
+    emit(POP1617); emit(B(here(), 0xEC344C))
+    fs_put(0xEC3434, [B(0xEC3434, start)], '60 fps: the frame task step is the fixed 1/60, not the measured dt')
     ctx.capabilities.add('OPW4_CHEATS')
 
 FRAME_STEP = {'d50e5061674139a110c499067b2933c2': frame_step}
@@ -81,4 +121,7 @@ BINDING = [
     {'what': 'the fourteen launcher cheat stubs (the published 1.8.7 cheat file\'s cave bodies at their hook sites)', 'now': 'build', 'goal': 'build', 'purpose': 'runtime',
      'why': "the cheat file is written for this build (its build ID is this main's), and its hooks are fixed addresses in it; the stubs assert the original bytes, so no other build can take them",
      'checked': '1.8.7 main: every hook\'s original instruction, cave body and register liveness (x16/w17 free, x20 live at the break hook) read by disassembly; the all-coins cave\'s five words share one address in the source'},
+    {'what': 'the 60 Hz selection stubs (the frame-rate mode, the frame task divisor and step, the FrameParam rate)', 'now': 'build', 'goal': 'build', 'purpose': 'frame rate',
+     'why': "the mode table, its selectors and the frame task are this build's fixed addresses; the stubs assert the original bytes, and at a 30 fps target they run the original instructions, so the selection is the launcher's frame-rate choice",
+     'checked': '1.8.7 main: the mode table at 0x165acd0, setMode and its two callers, the frame task wait and step selection, and the present-interval chain read by disassembly (the scene step field\'s writer not traced, bypassed by the stub)'},
 ]
