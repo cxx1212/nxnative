@@ -63,6 +63,20 @@ DM_CHEAT_SLOT3	toggle	受伤后触发闪闪模式/!受伤后触发闪闪模式	1
 DM_CHEAT_SLOT4	toggle	999紫色复活币/!999紫色复活币	1	fixups:WONDER_CHEATS	游戏	999紫色复活币	金手指
 DM_CHEAT_SLOT1	toggle	硬币16k/!硬币16k	1	fixups:LM2_CHEATS	游戏	硬币16k	金手指
 DM_CHEAT_SLOT2	toggle	生命1000/!生命1000	1	fixups:LM2_CHEATS	游戏	生命1000	金手指
+DM_CHEAT_SLOT1	toggle	秒杀/!秒杀	0	fixups:OPW4_CHEATS	游戏	秒杀	金手指
+DM_CHEAT_SLOT2	toggle	HP不减/!HP不减	0	fixups:OPW4_CHEATS	游戏	HP不减	金手指
+DM_CHEAT_SLOT3	toggle	耐力常满/!耐力常满	0	fixups:OPW4_CHEATS	游戏	耐力常满	金手指
+DM_CHEAT_SLOT4	toggle	特殊技量表常满/!特殊技量表常满	0	fixups:OPW4_CHEATS	游戏	特殊技量表常满	金手指
+DM_CHEAT_SLOT5	toggle	一击破盾/!一击破盾	0	fixups:OPW4_CHEATS	游戏	一击破盾	金手指
+DM_CHEAT_SLOT6	toggle	敌方眩晕无法恢复/!敌方眩晕无法恢复	0	fixups:OPW4_CHEATS	游戏	敌方眩晕无法恢复	金手指
+DM_CHEAT_SLOT7	toggle	伙伴点数最大/!伙伴点数最大	0	fixups:OPW4_CHEATS	游戏	伙伴点数最大	金手指
+DM_CHEAT_SLOT8	toggle	战斗后全硬币/!战斗后全硬币	0	fixups:OPW4_CHEATS	游戏	战斗后全硬币	金手指
+DM_CHEAT_SLOT9	toggle	连击数最大/!连击数最大	0	fixups:OPW4_CHEATS	游戏	连击数最大	金手指
+DM_CHEAT_SLOT10	toggle	连击不中断/!连击不中断	0	fixups:OPW4_CHEATS	游戏	连击不中断	金手指
+DM_CHEAT_SLOT11	toggle	杀敌数最大/!杀敌数最大	0	fixups:OPW4_CHEATS	游戏	杀敌数最大	金手指
+DM_CHEAT_SLOT12	toggle	硬币使用不减/!硬币使用不减	0	fixups:OPW4_CHEATS	游戏	硬币使用不减	金手指
+DM_CHEAT_SLOT13	toggle	任务时间不超7秒/!任务时间不超7秒	0	fixups:OPW4_CHEATS	游戏	任务时间不超7秒	金手指
+DM_CHEAT_SLOT14	toggle	倒计时无限/!倒计时无限	0	fixups:OPW4_CHEATS	游戏	倒计时无限	金手指
 DM_FPS_THERMAL_CAP	toggle	-	1	platform:ios	性能	发热限帧	设备发热或低电量模式时自动把帧率上限降到 30 帧，恢复后自动解除。
 DM_WIDE_FALLBACK	toggle	-	1	platform:ios	性能	宽屏故障回退	宽屏下画面冻结或崩溃时自动退回 16:9 并给出提示，可在启动页重新开启宽屏。
 DM_PRESENT_SNAP	toggle	-	DM_GAME_PRESENT_SNAP	gfxapi:nvn	性能	帧缓冲	最多增加一帧显示延迟。

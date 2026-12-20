@@ -1,0 +1,57 @@
+# One Piece: Pirate Warriors 4 (Switch, base game + update 1.8.7 + 25 DLC), Koei Tecmo's KTGL on NVN, SDK 8.3.2.
+# Format: see dm/games/README.md
+
+# ---- Identity ----
+title_id	010089C00DA6A000
+program_id	010089C00DA6A000
+
+# ---- App ----
+name	ONE PIECE: Pirate Warriors 4
+ipa	OnePiecePirateWarriors4.ipa
+app_category	public.app-category.action-games
+pad_layout	full
+
+# ---- Versions ----
+build	v1179648	1.8.7	main=d50e5061674139a110c499067b2933c2	subsdk0=721b196b95fde7248f270bdbcad7ac53	sdk=0444aea83c4abc8f12a7ac7ba5c0dd3a
+package	v1179648
+shader_versions	v1179648
+
+# ---- Files ----
+# subsdk0 is NintendoSDK_movie (the webm/mp4 movies). RomFS: KTGL RDB archives under File/CMN/AssetRelease/Retail
+# (eight .rdb indexes, .rdb.bin* data split into numbered parts by the update, data/*.file, webm movies).
+modules	main subsdk0 sdk
+romfs_marker	File/CMN/AssetRelease/Retail/MaterialEditor.rdb.bin
+zip_store	.bin:.bin0:.bin1:.bin2:.bin3:.bin4:.bin5:.bin6:.bin7:.bin8:.bin9:.bin10:.bin11:.BIN:.file:.rdb:.webm:.mp4:.metallib
+
+# ---- Memory ----
+# The NPDM declares no system resource. The three modules take 60.1 MB, under the 64 MB the host reports by default,
+# so no mem_used (Age of Calamity needed 72 MB at 66.6 MB of modules).
+mem_reserve	0x100000000
+mem_alias	0x10000000
+mem_stack	0x10000000
+app_pool	0xCD500000
+sys_resource	0x0
+
+# ---- Textures ----
+# Movie frames (webm, NV12 to a buffer): as on Age of Calamity, the game copies each frame into CPU-visible textures and
+# publishes them with nvnMemoryPoolFlushMappedRange; without the upload the movies stay black.
+tex_flush_upload	on
+
+# ---- Presentation ----
+# The Switch version steps its game a fixed amount per update at 30 fps: a KIDS task waits out 1/30 s (Persona 5
+# Strikers, same engine and SDK: changing only the present policy left its update task at 30 Hz). This build's
+# FRAME_STEP (patches.py) installs only the launcher cheat stubs and paces nothing itself, so the cap is the game's
+# own 30; selecting the game's 60 Hz settings the way Persona 5 Strikers does is open (README.md "Frame rate").
+# 0 = the Switch original
+fps_target	30
+# The updates do not wait for the presents, so holding late frames only paces the screen (Age of Calamity).
+fps_hold	off
+# KTGL binds whole mesh pools and its soldiers' attributes feed integer shader inputs (Age of Calamity: millions of
+# vertices a frame over the bound ranges); only over the vertices each draw reads.
+vconv_range	on
+
+# ---- Shader split ----
+# NVN near = 0 at device setup (Persona 5 Strikers, same SDK and engine generation).
+depth_mode	zero
+shader_groups	/File/CMN/AssetRelease/Retail/system.rdb=system /File/CMN/AssetRelease/Retail/MaterialEditor.rdb=material /File/CMN/AssetRelease/Retail/FieldEditor4.rdb=field /File/CMN/AssetRelease/Retail/CharacterEditor.rdb=character /File/CMN/AssetRelease/Retail/RRPreview.rdb=preview /File/CMN/AssetRelease/Retail/ScreenLayout.rdb=layout /File/CMN/AssetRelease/Retail/KIDSSystemResource.rdb=kids /File/CMN/AssetRelease/Retail/SequenceEditor.rdb=sequence
+shader_note	ONE PIECE: Pirate Warriors 4 shaders

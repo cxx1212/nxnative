@@ -592,6 +592,7 @@ static void read_layout(module_t *m, const char *dir) {
         else if (!strcmp(key, "CHEAT_PAGE")) m->cheat_page_off = v;
         else if (!strcmp(key, "CHEAT_COUNT")) m->cheat_count = (uint32_t)v;
         else if (!strcmp(key, "LM2_CHEATS")) m->cheat_stubs = (uint32_t)v;
+        else if (!strcmp(key, "OPW4_CHEATS")) m->cheat_stubs = (uint32_t)v;
         else if (!strcmp(key, "LIQUID_RENDER_PERIOD")) m->liquid_render_period = v;
         else if (!strcmp(key, "MONOLITH_INTERVAL")) m->monolith_interval = v;
         else if (!strcmp(key, "ALIAS_CUT")) {
@@ -809,19 +810,19 @@ void dm_fps_state_apply(void) {
             LOG("%s: screen shape %.3f: output 1920x%u, layout 1280x%u (DM_SCREEN_ASPECT; only builds with screen-shape stubs follow it)", g_fps_mod, a, oh, lh);
         }
     }
-    // The launcher's cheat switches for a build whose patches stub them (WONDER_CHEATS): DM_CHEAT_SLOT1..8 hold a cheat's
-    // name (on) or "!" and its name (off), the launcher's defaults are on, and a slot the launcher did not set keeps the
-    // cheat file's saved state, which the delivered .enabled file also has on: unset is on. The stubs read +0xc0 + 4*(slot-1)
+    // The launcher's cheat switches for a build whose patches stub them (WONDER_CHEATS, OPW4_CHEATS): DM_CHEAT_SLOT1..16
+    // hold a cheat's name (on) or "!" and its name (off), and a slot the launcher did not set keeps the cheat file's
+    // saved state, which the delivered .enabled file also has on: unset is on. The stubs read +0xc0 + 4*(slot-1)
     if (g_cheat_stubs) {
-        int on = 0;
-        for (int s = 1; s <= 8; s++) {
+        int on = 0, set = 0;
+        for (int s = 1; s <= 16; s++) {
             char var[24]; snprintf(var, sizeof var, "DM_CHEAT_SLOT%d", s);
             const char *v = getenv(var);
             uint32_t f = !v || !*v || v[0] != '!';
             memcpy(dm_fps_state + 0xc0 + 4 * (s - 1), &f, 4);
-            on += f && s <= 4;
+            if (v && *v) { set++; on += f; }
         }
-        LOG("%s: cheats: build-time stubs take the launcher switches (state +0xc0): %d of 4 on", g_fps_mod, on);
+        LOG("%s: cheats: build-time stubs take the launcher switches (state +0xc0): %d of %d on", g_fps_mod, on, set);
     }
     char cap[32]; snprintf(cap, sizeof cap, ", capped at %d fps", t);
     LOG("%s: frame step %s%s (%s)", g_fps_mod, !t ? "as the game sets it" : dm_fps_variable ? "in measured frame intervals" : g_fstep_t120 ? "in ticks of 1/120 s decided by the host" : "in whole vsyncs decided by the host", t ? cap : "", e ? "DM_FPS_TARGET" : "game profile fps_target");
