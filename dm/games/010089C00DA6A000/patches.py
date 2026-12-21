@@ -32,7 +32,9 @@ def frame_step(ctx):
         st = Stub(ctx)
         st.w(PUSH16); st.adrp(16, STATE); st.w(LDRW(16, 16, 0xC0 + 4 * (slot - 1))); st.cbz(16, 'orig'); st.w(POP16)
         if save_x20: st.w(PUSH20)
-        for w in body: st.w(w)
+        if callable(body): body(st)
+        else:
+            for w in body: st.w(w)
         if save_x20: st.w(POP20)
         if ret:
             st.w(RET); st.label('orig'); st.w(POP16); st.w(ow)
@@ -41,20 +43,45 @@ def frame_step(ctx):
         st.items.append(('b', 'out')); st.label('out')
         start = st.emit_all(); emit(B(here(), site + 4))
         fs_put(site, [B(site, start)], why)
-    # The side flag the battle cheats read: [x21+8] -> +0x2b0 -> +0x118 -> +0xf0 -> byte +0x232 (0 = the player's side)
-    SIDE = [0xF94006A0, 0xF9415800, 0xF9408C00, 0xF9407800, 0x3948C800, 0x7100001F]   # ldr chain; ldrb w0,[x0,#0x232]; cmp w0,#0
-    cheat(1, 0x38534, 'a01240f9', SIDE + [0x54000060, 0xF94012A0, 0xB9402401, 0xF94012A0],
-          'cheat (launcher switch 1): one-hit kill: the damage value becomes the target\'s HP field ([x21+0x20]+0x24) on the enemy side')
-    cheat(2, 0x38530, '6101381e', SIDE + [0x54000041, 0x1E2703EB, 0x1E380161],
-          'cheat (launcher switch 2): HP does not decrease: the damage float is zeroed on the player\'s side before fcvtzs')
+    # The side flag the battle cheats read: [x21+8] -> +0x2b0 -> +0x118 -> +0xf0 -> byte +0x232 (0 = the player's side).
+    # Every link is null-checked: the chain's sub-objects are absent for some battle entities (the published cave walks
+    # it unchecked and the game faults at the +0xf0 load when a link is null, seen on device 2026-12-21 with switches
+    # 1/2/5/6 on). A null link branches to the body's own no-cheat path, so the game's instruction runs as if the
+    # switch were off. The side test itself (ldrb + cmp) is the cave's, unchanged.
+    def side(st, null_label, reg=0, base=21, words=(0xF94006A0, 0xF9415800, 0xF9408C00, 0xF9407800, 0x3948C800, 0x7100001F)):
+        st.cbzx(base, null_label)
+        for w in words[:4]:
+            st.w(w); st.cbzx(reg, null_label)
+        st.w(words[4]); st.w(words[5])   # ldrb side byte; cmp w{reg},#0
+    def body1(st):   # one-hit kill: on the enemy side the damage value becomes the target's HP field
+        side(st, 'done'); st.bcond(0, 'done')   # player side: no cheat
+        st.w(0xF94012A0); st.w(0xB9402401)     # ldr x0,[x21,#0x20]; ldr w1,[x0,#0x24]
+        st.label('done'); st.w(0xF94012A0)     # the hook's own ldr x0,[x21,#0x20]
+    cheat(1, 0x38534, 'a01240f9', body1,
+          'cheat (launcher switch 1): one-hit kill: the damage value becomes the target\'s HP field ([x21+0x20]+0x24) on the enemy side; a null side-chain link runs the hook\'s own load')
+    def body2(st):   # HP does not decrease: zero the damage float on the player's side
+        side(st, 'done'); st.bcond(1, 'done')   # enemy side: no cheat
+        st.w(0x1E2703EB)                       # fmov s11, wzr
+        st.label('done'); st.w(0x1E380161)     # fcvtzs w1, s11 (the hook's own instruction)
+    cheat(2, 0x38530, '6101381e', body2,
+          'cheat (launcher switch 2): HP does not decrease: the damage float is zeroed on the player\'s side before fcvtzs; a null side-chain link runs fcvtzs unzeroed')
     cheat(3, 0x198E8, '004940bd', [0xBD404900, 0xBD004500],
           'cheat (launcher switch 3): stamina stays full: the getter also writes the max ([x8+0x48]) back to the current value ([x8+0x44])')
     cheat(4, 0x3E2B4, '2018201e', [0xBD401901, 0xBD001D01, 0x1E201820],
           'cheat (launcher switch 4): special gauge full: the gauge ratio getter writes the max ([x8+0x18]) to the current value ([x8+0x1c]) first')
-    cheat(5, 0x375A4, '2138281e', [0xF9400674, 0xF9415A94, 0xF9408E94, 0xF9407A94, 0x3948CA94, 0x7100029F, 0x54000040, 0x1E204008, 0x1E283821],
-          'cheat (launcher switch 5): one-hit break: on the enemy side the shield damage becomes the shield max (s8 = s0) before fsub', save_x20=True)
-    cheat(6, 0x3A314, '0038211e', [0xF9400660, 0xF9415800, 0xF9408C00, 0xF9407800, 0x3948C800, 0x7100001F, 0x54000041, 0x1E213800],
-          'cheat (launcher switch 6): enemy dizziness does not recover: the decay fsub runs only on the player\'s side')
+    def body5(st):   # one-hit break: on the enemy side the shield damage becomes the shield max
+        side(st, 'done', reg=20, base=19, words=(0xF9400674, 0xF9415A94, 0xF9408E94, 0xF9407A94, 0x3948CA94, 0x7100029F))
+        st.bcond(0, 'done')                    # player side: no cheat
+        st.w(0x1E204008)                       # fmov s8, s0
+        st.label('done'); st.w(0x1E283821)     # fsub s1, s1, s8 (the hook's own instruction)
+    cheat(5, 0x375A4, '2138281e', body5,
+          'cheat (launcher switch 5): one-hit break: on the enemy side the shield damage becomes the shield max (s8 = s0) before fsub; a null side-chain link runs fsub unchanged', save_x20=True)
+    def body6(st):   # enemy dizziness does not recover: the decay fsub runs only on the player's side (its cave reads the side through x19)
+        side(st, 'run', base=19, words=(0xF9400660, 0xF9415800, 0xF9408C00, 0xF9407800, 0x3948C800, 0x7100001F)); st.bcond(1, 'done')   # enemy side: skip the decay
+        st.label('run'); st.w(0x1E213800)      # fsub s0, s0, s1 (the hook's own instruction; also the null-link path)
+        st.label('done')
+    cheat(6, 0x3A314, '0038211e', body6,
+          'cheat (launcher switch 6): enemy dizziness does not recover: the decay fsub runs only on the player\'s side; a null side-chain link runs the decay as the game does')
     cheat(7, 0x2246FC, '08d94879', [0x52A4E1E0, 0x7284E1E0, 0xB9046D00, 0xB9047100, 0x7948D900],
           'cheat (launcher switch 7): partner points max: both point fields ([x8+0x46c], [x8+0x470]) become 0x270f270f and the getter returns 9999', ret=True)
     cheat(8, 0x224248, '8c796978', [0x5280612E, 0x7829798E, 0x7869798C],

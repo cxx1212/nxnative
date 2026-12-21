@@ -36,6 +36,7 @@ NOP = 0xD503201F
 def LDRW(t, n, off): return 0xB9400000 | ((off // 4) << 10) | (n << 5) | t          # ldr wt,[xn,#off]
 def LDRS(t, n, off): return 0xBD400000 | ((off // 4) << 10) | (n << 5) | t          # ldr st,[xn,#off]
 def CBZW(t, frm, to): return 0x34000000 | ((((to - frm) // 4) & 0x7FFFF) << 5) | t  # cbz wt,to
+def CBZX(t, frm, to): return 0xB4000000 | ((((to - frm) // 4) & 0x7FFFF) << 5) | t  # cbz xt,to
 def BCOND(cond, frm, to): return 0x54000000 | ((((to - frm) // 4) & 0x7FFFF) << 5) | cond   # b.cond to (eq 0, ne 1, hi 8, ls 9, ge 10, lt 11, gt 12, le 13)
 def FCMP0(s): return 0x1E202008 | (s << 5)                                          # fcmp ss,#0.0
 def FCMPR(a, b): return 0x1E202000 | (b << 16) | (a << 5)                           # fcmp sa,sb
@@ -66,6 +67,7 @@ class Stub:
     def label(self, name): self.labels[name] = len(self.items)
     def b(self, name): self.items.append(('b', name))
     def cbz(self, t, name): self.items.append(('cbz', t, name))
+    def cbzx(self, t, name): self.items.append(('cbzx', t, name))
     def bcond(self, cond, name): self.items.append(('bcond', cond, name))
     def emit_all(self):
         start = self.ctx.here()
@@ -75,5 +77,6 @@ class Stub:
             elif it[0] == 'adrp': self.ctx.emit(ADRP(it[1], at, it[2]))
             elif it[0] == 'b': self.ctx.emit(B(at, start + 4 * self.labels[it[1]]))
             elif it[0] == 'cbz': self.ctx.emit(CBZW(it[1], at, start + 4 * self.labels[it[2]]))
+            elif it[0] == 'cbzx': self.ctx.emit(CBZX(it[1], at, start + 4 * self.labels[it[2]]))
             elif it[0] == 'bcond': self.ctx.emit(BCOND(it[1], at, start + 4 * self.labels[it[2]]))
         return start
