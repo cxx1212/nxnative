@@ -16062,6 +16062,12 @@ static id<MTLSamplerState> samp_by_id(int sid) {   // Caller holds g_rmu
     d.mipFilter = p.minf <= 1 ? MTLSamplerMipFilterNotMipmapped : (p.minf == 2 || p.minf == 3) ? MTLSamplerMipFilterNearest : MTLSamplerMipFilterLinear;
     d.sAddressMode = wrapm(p.ws); d.tAddressMode = wrapm(p.wt); d.rAddressMode = wrapm(p.wr);
     float lod_min, lod_max; samp_lod_clamp(p.lod_min, p.lod_max, &lod_min, &lod_max);
+    // DM_MIP_MIN_LOD: raise every colour sampler's minimum LOD by this much, so minified sampling stops short of the finest mips and reads less
+    // texture bandwidth (a scene rendered below its textures' size already samples coarse mips; the clamp cuts the glancing-angle reads that still
+    // reach mip 0). Compare samplers (shadow tests read the base level) and the reduction samplers below keep the game's clamp. 0 (the default) is off
+    static float mip_min_lod = -1;
+    if (mip_min_lod < 0) { const char *e = getenv("DM_MIP_MIN_LOD"); mip_min_lod = e ? (float)atof(e) : 0; if (!(mip_min_lod >= 0 && mip_min_lod <= 4)) { MLOG("[RED] DM_MIP_MIN_LOD=%s: must be 0 to 4; keeping the game's sampler LOD range", e); mip_min_lod = 0; } else if (mip_min_lod > 0) MLOG("DM_MIP_MIN_LOD: colour samplers keep to LOD %.2f and coarser", mip_min_lod); }
+    if (mip_min_lod > 0 && !p.cmp_mode) { if (lod_min < mip_min_lod) lod_min = mip_min_lod; if (lod_max < lod_min) lod_max = lod_min; }
     d.lodMinClamp = lod_min; d.lodMaxClamp = lod_max;
     d.lodBias = p.lod_bias < -16 ? -16 : p.lod_bias > 15.99f ? 15.99f : p.lod_bias;   // SetLodBias: Maxwell's sampler bias, Metal 26's range [-16, 15.99]
     static int aniso_floor = -1;

@@ -110,7 +110,7 @@ High-fanout (4+ functions) or multi-variant (3+ variants) exact-fingerprint patc
 | [NieR:Automata The End of YoRHa Edition (010056B015FE8000)](#nierautomata-the-end-of-yorha-edition-010056b015fe8000) | 8 | 0 | 0 | 0 | 1 | `build` → `game` ×2 | `fixed` |
 | [NieR:Automata The End of YoRHa Edition (0100B8E016F76000)](#nierautomata-the-end-of-yorha-edition-0100b8e016f76000) | 8 | 0 | 0 | 0 | 1 | `build` → `game` ×2 | `fixed` |
 | [Nintendo Switch Sports](#nintendo-switch-sports) | 0 | 0 | 2 | 1 | 0 | `game` ×3 | `fingerprint` (2 fns, 2 variants) |
-| [ONE PIECE: Pirate Warriors 4](#one-piece-pirate-warriors-4) | 0 | 0 | 20 | 0 | 0 | `build` ×3 | `fixed` |
+| [ONE PIECE: Pirate Warriors 4](#one-piece-pirate-warriors-4) | 0 | 0 | 22 | 0 | 0 | `build` ×5 | `fixed` |
 | [Ori and the Will of the Wisps](#ori-and-the-will-of-the-wisps) | 0 | 0 | 10 | 0 | 0 | `game` → `engine` | `structural` |
 | [Paper Mario: The Origami King](#paper-mario-the-origami-king) | 0 | 0 | 1 | 0 | 0 | `game` | `fingerprint` |
 | [Paper Mario: The Thousand-Year Door](#paper-mario-the-thousand-year-door) | 0 | 0 | 1 | 1 | 0 | `game` | `structural` |
@@ -693,9 +693,11 @@ High-fanout (4+ functions) or multi-variant (3+ variants) exact-fingerprint patc
 - **`build`**, runtime, at goal, checked: 1.8.7 main: every hook's original instruction, cave body and register liveness (x16/w17 free, x20 live at the break hook) read by disassembly; the all-coins cave's five words share one address in the source: the fourteen launcher cheat stubs (the published 1.8.7 cheat file's cave bodies at their hook sites). The cheat file is written for this build (its build ID is this main's), and its hooks are fixed addresses in it; the stubs assert the original bytes, so no other build can take them
 - **`build`**, frame rate, at goal, checked: 1.8.7 main: the mode table at 0x165acd0, setMode and its two callers, the frame task wait and step selection, and the present-interval chain read by disassembly (the scene step field's writer not traced, bypassed by the stub): the 60 Hz selection stubs (the frame-rate mode, the frame task divisor and step, the FrameParam rate). The mode table, its selectors and the frame task are this build's fixed addresses; the stubs assert the original bytes, and at a 30 fps target they run the original instructions, so the selection is the launcher's frame-rate choice
 - **`build`**, rendering, at goal, checked: 1.8.7 main: the setter at 0x49bd40 and its four callers (0x217f54, 0x218574, 0x218660, 0x2186e4), the scale producer at 0x24a4e0 and its 1.0 / 0.8 / 0.68 constants, and the device config size at 0x27e4e4 read by disassembly; iPhone first-test logs show 1600x900 render targets in both modes: the render scale stub (the KTGL view scale setter at 0x49bd40, multiplied by the host render scale). The setter, its four call sites and the scale producer are this build's fixed addresses; the stub asserts the setter's original bytes, and at a host scale of 1.0 it runs the original store, so the game's own scaling (1.0 / 0.8 / 0.68 over the 1600x900 base) is kept whole
+- **`build`**, rendering, at goal, checked: 1.8.7 main: the update dispatch at 0x217e20 reaching every setter site (0x218350 directly, 0x217f10 by the 0x218444 tail call), the setter cadence (state changes and the +0x124 one-second accumulator in states above 0x22), and the follow-ups' parameter write and rebuild notify read by disassembly: the dynamic resolution apply stub (the scene update entry at 0x217e20 re-running the view-size sequence when the host render scale changes). The scene update, the producer, the setter and its rebuild follow-ups (0x302910/0x302930) are this build's fixed addresses; the stub asserts the update entry's original bytes, does nothing before the game has set a view size, and at an unchanged scale runs only the producer and a compare, so the game's own size changes keep their timing
+- **`build`**, rendering, at goal, checked: 1.8.7 main: the producer's tier decision and its four call sites read by disassembly; iPhone logs show the scale staying 1.0 (1600x900 targets, 960x540 only as 0.75 x 0.8 in the v2 session): the dynamic resolution tier stub (the scale producer at 0x24a4e0 returning the host tier override). The producer and its tier inputs (the mode getter 0x549630, the perf flags +0x54c/+0x550) are this build's fixed addresses; the stub asserts the producer's original bytes, and with no override set it runs the original prologue, so the game's own tiers (1.0 / 0.8 / 0.68) are kept whole
 
-- **1.8.7 `main`** `d50e5061…` ([patches.py:164](../../dm/games/010089C00DA6A000/patches.py#L164))
-  <details><summary>20 frame-step sites</summary>
+- **1.8.7 `main`** `d50e5061…` ([patches.py:211](../../dm/games/010089C00DA6A000/patches.py#L211))
+  <details><summary>22 frame-step sites</summary>
 
   - frame step `+0x198e8`: cheat (launcher switch 3): stamina stays full: the getter also writes the max ([x8+0x48]) back to the current value ([x8+0x44])
   - frame step `+0x1c480`: cheat (launcher switch 10): combo without interruption: the combo timer's decrement loads as 0
@@ -708,9 +710,11 @@ High-fanout (4+ functions) or multi-variant (3+ variants) exact-fingerprint patc
   - frame step `+0x1a5e90`: cheat (launcher switch 12): money does not decrease: the cost argument becomes 0
   - frame step `+0x1b0ec0`: cheat (launcher switch 13): task time under 7 s: an elapsed time of 7.0 s or more ([x8+0x10]) is zeroed before it is read
   - frame step `+0x1b1018`: cheat (launcher switch 11): kills max: the clamp csinc becomes mov w9,w10 (99999)
+  - frame step `+0x217e20`: dynamic resolution apply: at the scene update, a changed host render scale (state +0x10) re-runs the game's view-size sequence (producer, setter, rebuild notify) for the next frame
   - frame step `+0x224248`: cheat (launcher switch 8): all coins after a fight: each coin entry becomes 777 before the totals loop reads it (source cave repaired, see above)
   - frame step `+0x2246fc`: cheat (launcher switch 7): partner points max: both point fields ([x8+0x46c], [x8+0x470]) become 0x270f270f and the getter returns 9999
   - frame step `+0x22b434`: 60 fps (frame-rate target 60): battle scenes select frame-rate mode 0 (60 Hz) instead of mode 1 (30 Hz)
+  - frame step `+0x24a4e0`: dynamic resolution tier: the host tier override (state +0x44) replaces the game's view-scale tier (1.0 / 0.8 / 0.68) while set
   - frame step `+0x39dfe4`: cheat (launcher switch 14): infinite countdown: a remaining time under 420 s ([x0+0x10]) is raised to 600 s before it is read
   - frame step `+0x49bd40`: render scale: the KTGL view scale times the host render scale (state +0x10; 1.0 = the game's 1600x900)
   - frame step `+0x888b34`: 60 fps: FrameParam FramePerSecond is 59 (fps-1) regardless of scene data
@@ -721,7 +725,7 @@ High-fanout (4+ functions) or multi-variant (3+ variants) exact-fingerprint patc
   </details>
 
   - render scale stub (the launcher offers DM_RENDER_SCALE)
-  - launcher capabilities: OPW4_CHEATS
+  - launcher capabilities: DYN_SCALE, OPW4_CHEATS
 
 ### Ori and the Will of the Wisps
 
@@ -1326,6 +1330,7 @@ Profile keys (`game.tsv`) whose value changes what the host does, set away from 
 
 | Key and value | Games | Binding | Why |
 |---|---|---|---|
+| `dyn_scale high` | [ONE PIECE: Pirate Warriors 4](../../dm/games/010089C00DA6A000/README.md) | `game`, at goal | the profile's measured scene-cost variance for this game; the player can change it in the launcher |
 | `game_args +set r_swapInterval 1 +set com_adaptiveTickMaxHz 90 +set com_adaptiveTickMinHz 15 +set com_adaptiveTickImmediateMode 1` | [DOOM](../../dm/games/0100416004C00000/README.md) | `game`, at goal | the profile selects the swap interval and adaptive tick ceiling by engine console variable name across builds |
 | `game_args --nn_thread_pool_max_size=16` | [Unrailed 2: Back on Track](../../dm/games/01006D00241E6000/README.md) | `game`, at goal | the engine option limits the number of large worker stacks so the game has room in its allocator |
 | `game_args -SwitchVirtualAddressSpaceSize=3584` | [Horizon Chase 2](../../dm/games/0100001019F6E000/README.md) | `game`, at goal | the profile uses the Unreal startup option to leave room for later reservations measured for this game in the smaller alias layout |
@@ -1339,6 +1344,7 @@ Profile keys (`game.tsv`) whose value changes what the host does, set away from 
 | `launch_param lang8 f32:0.5 f32:1` | [Super Mario 3D All-Stars: Super Mario Sunshine](../../dm/games/010049900F546002/README.md) | `game`, at goal | what another program of the application hands over with oe::ExecuteProgram, for one run alone |
 | `launch_param lang8 f32:1.12 f32:2.24` | [Super Mario 3D All-Stars: Super Mario 64](../../dm/games/010049900F546001/README.md) | `game`, at goal | what another program of the application hands over with oe::ExecuteProgram, for one run alone |
 | `mem_alias_align 0x100000000` | [Spelunky 2](../../dm/games/01007EC013ABC000/README.md) | `game`, at goal | the game's own allocator chooses windows by the base address's low bits; the host honors the profile's alignment without an offset patch |
+| `mip_min_lod 0.5` | [ONE PIECE: Pirate Warriors 4](../../dm/games/010089C00DA6A000/README.md) | `game`, at goal | the profile's measured texture-bandwidth balance for this game; the player can change it in the launcher |
 | `nvn_cut 256` | [ONE PIECE: Pirate Warriors 4](../../dm/games/010089C00DA6A000/README.md) | `game`, at goal | submit-bound games pay per-commit prepare work; larger segments commit fewer command buffers (DM_NVN_CUT overrides) |
 | `present_snap on` | [The Legend of Zelda: Breath of the Wild](../../dm/games/01007EF00011E000/README.md) | `game` → `host`, kept: 97 of 98 profiles run cleanly with DM_PRESENT_SNAP=0; enabling snapshots host-wide adds up to 1 frame of latency, 2 extra swapchain textures + GPU copies, and disables late latch, standing-frame drain, DM_PRESENT_SCREEN, and 60 Hz windowed links at 30 fps (2026-12-15) | keeps a 2-image swapchain from idling between frames on iPhone 17 Pro Max (Breath of the Wild 30 → 60 fps), at the cost of extra memory and display latency |
 | `programs 1=010044700DEB0001` | [Assassin’s Creed The Rebel Collection](../../dm/games/010044700DEB0000/README.md) | `game`, at goal | which programs a game has that this host can run: a fact of its files, the profiles that exist for them |
@@ -1356,7 +1362,7 @@ Profile keys (`game.tsv`) whose value changes what the host does, set away from 
 | `programs 1=0100DBD024EF6001 2=0100DBD024EF6002 3=0100DBD024EF6003 4=0100DBD024EF6004 5=0100DBD024EF6005` | [BLUE REFLECTION Quartet (0100DBD024EF6000)](../../dm/games/0100DBD024EF6000/README.md) | `game`, at goal | which programs a game has that this host can run: a fact of its files, the profiles that exist for them |
 | `programs 1=0100DCD01E9EE001 2=0100DCD01E9EE002` | [LUNAR Remastered Collection (0100DCD01E9EE000)](../../dm/games/0100DCD01E9EE000/README.md) | `game`, at goal | which programs a game has that this host can run: a fact of its files, the profiles that exist for them |
 | `programs 1=0400965017338001` | [Super Mario Party Jamboree](../../dm/games/0100965017338000/README.md) | `game`, at goal | which programs a game has that this host can run: a fact of its files, the profiles that exist for them |
-| `render_scale 0.50` | [ONE PIECE: Pirate Warriors 4](../../dm/games/010089C00DA6A000/README.md) | `game`, at goal | the profile's measured balance of sharpness and frame time for this game; the player can change it in the launcher |
+| `render_scale 0.75` | [ONE PIECE: Pirate Warriors 4](../../dm/games/010089C00DA6A000/README.md) | `game`, at goal | the profile's measured balance of sharpness and frame time for this game; the player can change it in the launcher |
 | `shader_key_skip 0x770+0x78` | [Batman: Arkham Knight](../../dm/games/0100ACD0163D0000/README.md) | `game`, at goal | the engine shares one control section among shaders; leaving GLSLC's compile information out of every game's keys would change every shader key |
 | `stdalloc_cap 0x38000000` | [World War Z](../../dm/games/010099F013898000/README.md) | `game`, at goal | what the regions after it need, measured by the NSP script's region check, or 1 GB from its heap check; the host's cap is the default |
 | `stdalloc_cap 0x50000000` | [Bluey: The Videogame](../../dm/games/01008C2019598000/README.md) | `game`, at goal | what the regions after it need, measured by the NSP script's region check, or 1 GB from its heap check; the host's cap is the default |

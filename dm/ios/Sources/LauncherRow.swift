@@ -143,6 +143,8 @@ enum Symbols {
         "DM_FRAMEGEN": "film.stack",
         "DM_DYNAMIC_RESOLUTION": "square.resize",
         "DM_RENDER_SCALE": "arrow.up.left.and.arrow.down.right",
+        "DM_DYN_SCALE": "gauge.with.dots.needle.50percent",
+        "DM_MIP_MIN_LOD": "square.grid.2x2",
         "DM_SMAA": "wand.and.stars",
         "DM_WIDE_RT": "rectangle.3.group",
         "DM_OPMODE": "console.handheld",

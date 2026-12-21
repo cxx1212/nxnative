@@ -677,6 +677,8 @@ static const char *g_fps_mod;   // the module holding the state page (for the lo
 static float g_render_scale_max = 1.0f;   // the render-scale stub's largest scale (RENDER_SCALE in its fixups table; 1 for a stub that only lowers the game's size)
 static int g_fstep_variable;   // the module implements elapsed-time steps (FRAME_STEP_VARIABLE)
 int dm_fps_variable;   // elapsed-time steps selected at startup on a build that implements them
+static int g_render_scale_stub;           // the build has a render-scale stub reading state +0x10 (install_fps_state)
+int dm_render_scale_stub(void) { return g_render_scale_stub; }
 static int g_fstep_t120;                  // the frame step stub takes ticks of 1/120 s (the FRAME_STEP_120 capability): the page's unit (+0x38) is 120, and 40 fps is taken
 static uint32_t g_cheat_stubs;            // build-time stubs for the launcher's cheat switches (the WONDER_CHEATS fixup): their switches land at state +0xc0..
 static uint8_t *g_widen_slots;            // a slot block in the writable page after the key page of a module without a state page (WIDEN_SLOTS): the wider screen's replacement values land there too
@@ -685,6 +687,7 @@ static void install_fps_state(module_t *m) {
     if (m->fstep_variable && (m->fps_state_off & 7)) die("%s: unaligned variable frame step state", m->name);
     if (m->fps_state_off > m->size || m->size - m->fps_state_off < need || m->fps_state_off < m->key_page_off + m->key_page_size) die("%s: frame step state page out of range", m->name);
     dm_fps_state = m->base + m->fps_state_off; g_fps_mod = m->name; dm_fps_step_max = (int)m->step_max;
+    if (m->render_scale_max) g_render_scale_stub = 1;   // the host dynamic resolution (hle_nvn.c) drives state +0x10 only for a build whose stub reads it
     if (m->render_scale_max > 1) g_render_scale_max = (float)m->render_scale_max;
     g_fstep_t120 = m->fstep_t120;
     g_fstep_variable = m->fstep_variable;
@@ -739,6 +742,9 @@ void dm_fps_state_apply(void) {
     const char *rs = getenv("DM_RENDER_SCALE"); float sc = 1.0f, hi = g_render_scale_max;
     if (rs) { char *end; sc = strtof(rs, &end); if (end == rs || *end || !(sc >= 0.5f && sc <= hi)) { LOG("[RED] DM_RENDER_SCALE=%s: must be 0.5 to %.1f; keeping the game's size", rs, hi); sc = 1.0f; } else LOG("%s: 3D views rendered at %.2f of the game's size (DM_RENDER_SCALE)", g_fps_mod, sc); }
     memcpy(dm_fps_state + 0x10, &sc, sizeof sc);
+    // The host dynamic resolution's tier override (hle_nvn.c dyn_scale_tick, DM_DYN_SCALE): 0 keeps the game's own view-scale tiers; the controller
+    // writes a tier scale there only while the render scale is at its floor and the GPU still misses its budget. Zeroed here so no stale value runs
+    { uint32_t zero = 0; memcpy(dm_fps_state + 0x44, &zero, sizeof zero); }
     // The game's own dynamic resolution, for builds whose stubs read it (the DYNAMIC_RESOLUTION capability of a frame step stub: Ocarina of Time's level function): 1 lets it
     // run, 0 (the default) holds full resolution. Builds without such a stub ignore the field
     const char *dr = getenv("DM_DYNAMIC_RESOLUTION"); uint32_t dyn = dr && !strcmp(dr, "1");

@@ -47,6 +47,10 @@ The size of the 3D picture, from 50 to 100 %. Below 100 % the size is fixed ther
 
 Hades II goes up to 300 %: it renders its whole picture, the HUD and text included, at 1280x720 docked and handheld, and above 100 % it renders larger instead of being scaled up: 150 % is 1920x1080, 200 % 2560x1440, 300 % 3840x2160. Sharper on a large screen or window, at more GPU time (about 2.5 times the GPU time at 200 % on an Apple M6); on a small screen the difference is slight. [Its note](../dm/games/0100A00019DE0000/README.md#rendering) has the measurements.
 
+### Host dynamic resolution
+
+Off, the default, keeps the size at the [Render scale](#render-scale) you picked. Low, Medium and High let the app step the size down while frames run heavy and back up to your render scale when they fit: the size holds a measured GPU-time budget, stepping in 5 % moves at most twice a second, so heavy scenes stay at the frame rate instead of dropping frames and quiet scenes keep their sharpness. The levels differ in how far the size may fall (Low to 70 %, Medium to 55 %, High to 40 %, and lower still through the heaviest instants): higher is steadier in heavy scenes, with more visible softening while it works. Only games whose size the app can step frame by frame offer it (ONE PIECE: Pirate Warriors 4). The game's own [Dynamic resolution](#dynamic-resolution) is separate: that one is the game's control, this one is the app's.
+
 ### Console mode
 
 **Docked** renders at the Switch's TV resolution, **Handheld** at its lower handheld resolution, which is lighter on the phone and can give a higher frame rate.
@@ -364,6 +368,8 @@ A line like `DM_PRESENT_SNAP=0` in `Documents/env.txt` (in the Files app, under 
 |---|---|---|
 | Frame rate | `DM_FPS_TARGET` | `30`, `40` (Ocarina of Time, a 120 Hz screen), `60`, `120` (games with `fps_max 120`) |
 | Render scale | `DM_RENDER_SCALE` | `0.5` to `1.0` (Hades II: to `3.0`) |
+| Host dynamic resolution | `DM_DYN_SCALE` | `off`, `low`, `medium`, `high`, or a floor scale `0.35` to `0.95` |
+| Texture sampling clamp | `DM_MIP_MIN_LOD` | `0` (off), `0.5`, `1`, `1.5` |
 | Console mode | `DM_OPMODE` | `1` docked, `0` handheld |
 | TV resolution | `DM_DISPLAY_RES` | `auto`, `720`, `1080`, `1440`, `2160` (docked Switch 2 games: what `vi` and `oe` report as the TV) |
 | Game language | `DM_LANG` | a language code, such as `ja` |

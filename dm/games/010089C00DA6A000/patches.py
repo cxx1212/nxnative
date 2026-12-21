@@ -1,7 +1,7 @@
 # One Piece: Pirate Warriors 4 (010089C00DA6A000): the rewriter's patches of this game's own builds. dm/tools/patch_nso.py loads every profile's patches.py and applies those of a module's NSO build ID;
 # CUTS, OBS and FRAME_STEP as described there ("Registered patches"). Patches of Nintendo SDK module builds are in dm/tools/sdk_patches.py
 import struct
-from nso_asm import ADRP, B, Stub, LDRW, LDRS, CBZW, MOVZW, STP_PRE, LDP_POST, FCMP0, FCMPR, FMUL, FMOV1
+from nso_asm import ADRP, B, Stub, LDRW, LDRS, LDRX, STRX, CBZW, MOVZW, MOVX, MOVW, CMPW, ADDI, STP_PRE, LDP_POST, FCMP0, FCMPR, FMUL, FMOV1
 
 # 1.8.7 (v1179648): the launcher's fourteen cheats as build-time stubs. The cheats are the published Atmosphere cheat file
 # for this build (build ID D50E5061674139A1, which is this main's build ID): code-cave bodies called from hooks in main,
@@ -159,6 +159,53 @@ def frame_step(ctx):
     start = st.emit_all(); emit(B(here(), 0x49BD44))
     fs_put(0x49BD40, [B(0x49BD40, start)], 'render scale: the KTGL view scale times the host render scale (state +0x10; 1.0 = the game\'s 1600x900)')
     ctx.render_scale = 1
+    # The host dynamic resolution (DM_DYN_SCALE, hle_nvn.c): the host writes the render scale (state +0x10) from
+    # the measured GPU time, but the game calls the setter only from its scene state machine (on scene changes
+    # and, in some states, once a second of accumulated time), so a changed factor would wait for the game's
+    # next call. This stub runs at the scene update's entry (main+0x217e20, whose dispatch reaches every setter
+    # site): it recomputes the scale the setter would store (the producer's scale times the host factor, the
+    # setter stub's own arithmetic) and, when that differs from the graphics object's stored scale (+0x240),
+    # runs the game's own apply sequence (producer, setter, then 0x302910/0x302930, which write the view
+    # parameter and notify the rebuild) so the new size takes the next frame. Stateless: the stored scale is
+    # the record of what was applied, and the recomputation is bit-identical to the setter stub's multiply.
+    # The graphics object is reached the way the setter sites reach it ([[0x1e7d370]+0x48]); before the game
+    # has set a view size (the stored base width +0x248 is not 1600) the stub does nothing and the game's
+    # first setter call establishes the size. x0/x1/x19/x30 are saved and restored; the calls clobber only
+    # caller-saved registers, and the flags are dead at a function entry.
+    ow = orig_word(0x217E20, 'f44fbea9')
+    st = Stub(ctx)
+    st.w(STP_PRE(0, 1, 31, -64)); st.w(STRX(30, 31, 2)); st.w(STRX(19, 31, 3))   # save x0/x1/x30/x19; scratch at sp+0x20
+    st.adrp(19, 0x1E7D000); st.w(LDRX(19, 19, 0x370 // 8)); st.cbzx(19, 'done'); st.w(LDRX(19, 19, 0x48 // 8)); st.cbzx(19, 'done')
+    st.w(LDRW(16, 19, 0x248)); st.w(CMPW(16, 0x640)); st.bcond(1, 'done')        # no view size set yet: the game's first setter call establishes it
+    st.w(ADDI(0, 31, 0x20)); st.w(ADDI(1, 31, 0x24)); st.bl(0x24A4E0)            # the producer: the game's scale (1.0 / 0.8 / 0.68, or the tier override below)
+    st.w(LDRS(0, 31, 0x20))
+    st.adrp(16, STATE); st.w(LDRS(2, 16, 0x10)); st.w(FCMP0(2)); st.bcond(13, 'have')   # the setter stub's arithmetic: not set (<= 0) or 1.0 keeps the game's scale
+    st.w(FMOV1(3)); st.w(FCMPR(2, 3)); st.bcond(0, 'have')
+    st.w(FMUL(0, 0, 2))
+    st.label('have'); st.w(LDRS(1, 19, 0x240)); st.w(FCMPR(0, 1)); st.bcond(0, 'done')   # already applied
+    st.w(LDRS(0, 31, 0x20)); st.w(LDRS(1, 31, 0x24)); st.w(MOVX(0, 19)); st.w(MOVZW(1, 0x640)); st.w(MOVZW(2, 0x384)); st.bl(0x49BD40)
+    st.w(MOVZW(0, 0)); st.bl(0x302910); st.w(MOVW(1, 0)); st.w(MOVZW(0, 2)); st.bl(0x302930)   # the setter sites' own follow-up: view parameter 2, rebuild notified
+    st.label('done'); st.w(LDRX(30, 31, 2)); st.w(LDRX(19, 31, 3)); st.w(LDP_POST(0, 1, 31, 64)); st.w(ow)
+    st.items.append(('b', 'out')); st.label('out')
+    start = st.emit_all(); emit(B(here(), 0x217E24))
+    fs_put(0x217E20, [B(0x217E20, start)], 'dynamic resolution apply: at the scene update, a changed host render scale (state +0x10) re-runs the game\'s view-size sequence (producer, setter, rebuild notify) for the next frame')
+    # The tier override the host dynamic resolution's deepest step uses (state +0x44, hle_nvn.c): while it holds
+    # a scale, the producer returns it instead of the game's own tier (1.0, or 0.8 / 0.68 by the mode getter
+    # 0x549630 and the perf flags +0x54c/+0x550, which stay at 1.0 on the iPhone). The host sets it to 0.68
+    # only when the render scale is at its floor and the GPU still misses its budget, so the game's own
+    # coarsest tier extends the host's range (0.40 x 0.68 = 0.27) in the heaviest instants; 0 keeps the
+    # game's tiers. x16/s2 and the flags are dead at the producer's entry (its arguments are the two output
+    # pointers, kept).
+    ow = orig_word(0x24A4E0, 'f44fbea9')
+    STRS = lambda t, n, off: 0xBD000000 | ((off // 4) << 10) | (n << 5) | t
+    st = Stub(ctx)
+    st.adrp(16, STATE); st.w(LDRS(2, 16, 0x44)); st.w(FCMP0(2)); st.bcond(13, 'orig')
+    st.w(STRS(2, 0, 0)); st.w(STRS(2, 1, 0)); st.w(0xD65F03C0)   # the override scale on both axes; ret
+    st.label('orig'); st.w(ow)
+    st.items.append(('b', 'out')); st.label('out')
+    start = st.emit_all(); emit(B(here(), 0x24A4E4))
+    fs_put(0x24A4E0, [B(0x24A4E0, start)], 'dynamic resolution tier: the host tier override (state +0x44) replaces the game\'s view-scale tier (1.0 / 0.8 / 0.68) while set')
+    ctx.capabilities.add('DYN_SCALE')
     ctx.capabilities.add('OPW4_CHEATS')
 
 FRAME_STEP = {'d50e5061674139a110c499067b2933c2': frame_step}
@@ -175,4 +222,10 @@ BINDING = [
     {'what': 'the render scale stub (the KTGL view scale setter at 0x49bd40, multiplied by the host render scale)', 'now': 'build', 'goal': 'build', 'purpose': 'rendering',
      'why': "the setter, its four call sites and the scale producer are this build's fixed addresses; the stub asserts the setter's original bytes, and at a host scale of 1.0 it runs the original store, so the game's own scaling (1.0 / 0.8 / 0.68 over the 1600x900 base) is kept whole",
      'checked': '1.8.7 main: the setter at 0x49bd40 and its four callers (0x217f54, 0x218574, 0x218660, 0x2186e4), the scale producer at 0x24a4e0 and its 1.0 / 0.8 / 0.68 constants, and the device config size at 0x27e4e4 read by disassembly; iPhone first-test logs show 1600x900 render targets in both modes'},
+    {'what': 'the dynamic resolution apply stub (the scene update entry at 0x217e20 re-running the view-size sequence when the host render scale changes)', 'now': 'build', 'goal': 'build', 'purpose': 'rendering',
+     'why': "the scene update, the producer, the setter and its rebuild follow-ups (0x302910/0x302930) are this build's fixed addresses; the stub asserts the update entry's original bytes, does nothing before the game has set a view size, and at an unchanged scale runs only the producer and a compare, so the game's own size changes keep their timing",
+     'checked': '1.8.7 main: the update dispatch at 0x217e20 reaching every setter site (0x218350 directly, 0x217f10 by the 0x218444 tail call), the setter cadence (state changes and the +0x124 one-second accumulator in states above 0x22), and the follow-ups\' parameter write and rebuild notify read by disassembly'},
+    {'what': 'the dynamic resolution tier stub (the scale producer at 0x24a4e0 returning the host tier override)', 'now': 'build', 'goal': 'build', 'purpose': 'rendering',
+     'why': "the producer and its tier inputs (the mode getter 0x549630, the perf flags +0x54c/+0x550) are this build's fixed addresses; the stub asserts the producer's original bytes, and with no override set it runs the original prologue, so the game's own tiers (1.0 / 0.8 / 0.68) are kept whole",
+     'checked': '1.8.7 main: the producer\'s tier decision and its four call sites read by disassembly; iPhone logs show the scale staying 1.0 (1600x900 targets, 960x540 only as 0.75 x 0.8 in the v2 session)'},
 ]
