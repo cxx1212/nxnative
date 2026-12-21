@@ -52,7 +52,18 @@ render_scale	0.75
 # against a GPU budget of 65% of the 16.7 ms frame (the submit takes most of the rest). The sampler clamp cuts the
 # texture bandwidth the bursts' overdraw reads
 dyn_scale	high
-mip_min_lod	0.5
+mip_min_lod	1
+# MetalFX present costs GPU time every frame and the crowd battles are attachment-bound: the standard present is
+# the tested default (the merged build's MetalFX-on sessions measured GPU p50 17-28 ms in crowds; off is the fix build's default)
+present_upscale	off
+# KTGL's shaders read per-vertex attributes (ALdTram). The pre-Apple10 mesh fallback (nvn_pv_mesh.inc) processes
+# vertices per primitive, so the crowd battles' vertex cost multiplies and the GPU segment doubled against the
+# vertex_value build at matched attachment traffic (GPU p50 25.0 vs 10.4 ms in the 750-850 MB bucket, iPhone 15
+# Pro logs 2026-12-22); dynamic resolution cannot reclaim it (vertex cost does not scale with resolution). This
+# game's per-vertex attributes render acceptably through vertex_value on Apple9 (the v2 sessions drew no mosaic
+# report), so the native vertex path is the tested default; the launcher's vertex-path choice switches back to
+# the mesh fallback if a scene shows mosaic shading. Platform limit, marked open in README.md
+pv_mesh	off
 
 # ---- Presentation ----
 # The Switch version steps its game a fixed amount per update at 30 fps in battle: a KIDS task waits out 1/30 s and

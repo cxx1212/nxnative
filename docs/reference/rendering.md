@@ -3760,6 +3760,14 @@ Digimon Story Cyber Sleuth: Complete Edition (Media.Vision's MVGL engine, SDK 6.
 - **Check:** `check_t_unwritten_store` reads back color, depth and stencil from production draw replay. It checks store bytes and pixels for a masked output, a shader with no color output and a remapped color export.
 - **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md#found-on-this-game).
 
+### Written-but-dead stores and covered loads
+
+- **Symptom:** a TBDR-bound game's battle frames store hundreds of MB of attachments per frame; the unwritten-store savings are already taken, yet most stored attachments are transient (written by one pass, overwritten by a later clear before anything samples them).
+- **Cause:** the store decision knew only whether the pass wrote the attachment, never whether the written content is read again. The same gap existed on the load side: a pass whose opening draw writes every texel still loads the attachment first.
+- **Fix:** two proofs in `nvn_mtl.m`, both on by default (`DM_NVN_STORE_DEAD`, `DM_NVN_LOAD_DEAD`; `0` restores store/load-all, `ab` alternates). `sd_dead_scan` replays the submission from the pass's first op and marks a written attachment redundant when a whole clear (full channel mask and scissor) overwrites it before any draw reads it (direct texture, uniform-block texture, image and texture-buffer bindings resolved; dynamic, pool and bindless-unknown bindings count as reads; copies, dispatches and texture clears keep every store). Depth/stencil left undecided at submission end are redundant when this pass loaded them with a clear (the per-frame depth-clear pattern). `sd_load_elide` turns a `Load` into `DontCare` when the opening draw provably writes every texel: a non-instanced triangle set whose float or half positions cover all four NDC corners, under a full scissor and viewport, with no blending, alpha test, discard, sample-mask write or stencil test, the depth test off or always, and every channel written (depth also needs depth writes on). The residency line reports both elided volumes per frame.
+- **Check:** the residency line's written-but-dead and covered-load figures on device; `DM_NVN_STORE_DEAD=0` / `DM_NVN_LOAD_DEAD=0` A/B on the same battle (GPU p50 and attachment traffic). Synthetic GPU coverage is open.
+- **Found on:** [ONE PIECE: Pirate Warriors 4](../../dm/games/010089C00DA6A000/README.md#frame-rate): thousand-enemy battles at 35–40 load-all/store-all passes and 340–445 MB stored per frame (iPhone 15 Pro logs, 2026-12-22); device verification of the elision volumes is open.
+
 ### iOS layouts: portrait, a half-folded Duo, iPad windows
 
 - **Symptom:** portrait gameplay overlaps the touch controls, touch coordinates land outside the game picture, or a TV's picture renders at 4K again after a layout pass.

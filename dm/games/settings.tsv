@@ -26,7 +26,7 @@ DM_SMAA	choice	off=关闭,medium=中,high=高	off	gfxapi:nvn	游戏	抗锯齿（
 DM_WIDE_RT	toggle	-	1	fixups:SCREEN_ASPECT	游戏	宽屏渲染目标	把内部渲染目标同步加宽到宽屏尺寸，避免边缘裁剪；关闭后仅靠游戏自身的宽屏尺寸。
 DM_OPMODE	choice	1=底座模式,0=掌机模式	DM_GAME_OPMODE	always	游戏	主机模式		level=basic
 DM_DISPLAY_RES	choice	auto=自动,720=720p,1080=1080p,1440=1440p,2160=4K	auto	vi-res	游戏	电视分辨率	分辨率越高渲染像素越多，越慢、越发热。	needs=DM_OPMODE=1
-DM_PRESENT_UPSCALE	choice	off=标准,metalfx=MetalFX	off	always	游戏	超分辨率	会占用更多 GPU 时间，并可能增加发热。
+DM_PRESENT_UPSCALE	choice	off=标准,metalfx=MetalFX	DM_GAME_PRESENT_UPSCALE	always	游戏	超分辨率	会占用更多 GPU 时间，并可能增加发热。
 DM_UPSCALER	choice	game=游戏自带,metalfx=MetalFX	game	DM_GAME_UPSCALER_N!=0	游戏	游戏内超分
 DM_HDR	choice	0=关闭,1=BT.2446,2=游戏自带 HDR?vi-hdr	0	always	游戏	HDR	在 HDR（EDR）屏幕上画面更亮。屏幕越亮越耗电。
 DM_NVN_ANISO	choice	0=游戏默认,2=2x,4=4x,8=8x,16=16x	0	platform:mac&gfxapi:nvn	游戏	纹理过滤	斜视角下地面和墙面更清晰。16x 在 Mac 上开销很小。
@@ -86,6 +86,7 @@ DM_PSO_PREBUILD	toggle	-	1	gfxapi:nvn	性能	管线预编译	首次启动需等�
 DM_PSO_WARM_MAX	choice	0=无限制,3000=3000,6000=6000,12000=12000,20000=20000,30000=30000	0	gfxapi:nvn	性能	启动着色器上限	限制首帧前预先准备的着色器数量（本机列表优先预热；即使选无限制，内存上限仍可能让预热提前停止）。数值越小启动越快、占内存越少，但游玩中编译着色器越多。
 DM_NVN_ENC_THREAD	toggle	-	1	gfxapi:nvn	性能	编码线程
 DM_MIP_MIN_LOD	choice	0=关闭,0.5=轻,1=中,1.5=强	DM_GAME_MIP_MIN_LOD	DM_GAME_MIP_MIN_LOD!=0	性能	纹理采样钳制	限制纹理采样用到的最细层级，减少显存带宽占用。档位越高越省带宽，近处纹理也越糊。
+DM_NVN_PV_MESH	choice	0=原生顶点,1=网格回退,2=自动	DM_GAME_PV_MESH	DM_GAME_PV_MESH!=2	性能	顶点路径	原生顶点更快；若角色或场景出现马赛克花脸，改选网格回退（更慢）。
 DM_FPS_HOLD	toggle	on/off	DM_GAME_FPS_HOLD	DM_GAME_FPS_TARGET!=0	性能	延迟时保持帧
 DM_METAL_HUD	toggle	-	0	always	性能	性能 HUD
 DM_WINDOW_TOP	toggle	-	0	platform:mac	游戏	窗口置顶	让游戏窗口保持在其他窗口之上。

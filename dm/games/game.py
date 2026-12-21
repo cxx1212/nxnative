@@ -256,6 +256,11 @@ def header_one(g):
     if ds not in ('off', 'low', 'medium', 'high'): sys.exit(f'{g.id}: dyn_scale must be off, low, medium or high: {ds}')
     mml = g.get('mip_min_lod', '0')   # the sampler minimum-LOD clamp's tested default (the launcher's DM_MIP_MIN_LOD; nvn_mtl.m samp_by_id): 0 = the game's sampler LOD range
     if mml not in ('0', '0.5', '1', '1.5'): sys.exit(f'{g.id}: mip_min_lod must be 0, 0.5, 1 or 1.5: {mml}')
+    pu = g.get('present_upscale', 'off')   # the present upscale's tested default (the launcher's DM_PRESENT_UPSCALE): off = standard (bilinear), metalfx = MetalFX spatial upscale, which costs GPU time every frame
+    if pu not in ('off', 'metalfx'): sys.exit(f'{g.id}: present_upscale must be off or metalfx: {pu}')
+    pvm = g.get('pv_mesh', 'auto')   # the LDTRAM per-vertex path's tested default (the launcher's DM_NVN_PV_MESH; nvn_pv_mesh.inc): auto = the hardware gate (native vertex_value on Apple10+, mesh fallback below), off = native vertex_value everywhere, on = mesh fallback everywhere; a game whose per-vertex attributes render acceptably through vertex_value on Apple7-9 sets off when the mesh fallback's per-primitive vertex amplification costs more than its frame budget allows (Pirate Warriors 4's crowd scenes)
+    if pvm not in ('auto', 'off', 'on'): sys.exit(f'{g.id}: pv_mesh must be auto, off or on: {pvm}')
+    pvm_n = {'auto': 2, 'off': 0, 'on': 1}[pvm]
     if g.get('enc_thread', ''): print(f'{g.id}: enc_thread is ignored: Metal encoding runs on its own thread for every game (DM_NVN_ENC_THREAD=0 turns it off)', file=sys.stderr)   # a profile written before the key went (a build folder's derived one)
     cp = g.get('core_preempt', 'off')   # same-core preemption approximation (hle_thread.c): on / off
     if cp not in ('on', 'off'): sys.exit(f'{g.id}: core_preempt must be on or off: {cp}')
@@ -345,6 +350,8 @@ def header_one(g):
          f'#define DM_GAME_TEX_MIP_SKIP {tms}',
          f'#define DM_GAME_DYN_SCALE {ds}',
          f'#define DM_GAME_MIP_MIN_LOD {mml}',
+         f'#define DM_GAME_PRESENT_UPSCALE {pu}',
+         f'#define DM_GAME_PV_MESH {pvm_n}',
          *([f'#define DM_GAME_SHARED_FONT_TTF {int(sf == "ttf")}'] if g.get('shared_font', '') else []),   # without the key the host decides by the SDK version (hle_sdk16.c)
          f'#define DM_GAME_PAD_LAYOUT {("simple", "full", "touch").index(pl)}',
          f'#define DM_GAME_OPMODE {int(om == "console")}',

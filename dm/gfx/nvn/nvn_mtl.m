@@ -11663,13 +11663,15 @@ static void pass_dims(MTL4RenderPassDescriptor *pd, NSUInteger nc, NSUInteger *w
 void ts_after(void);
 // ---------- Attachment stores: at pass end, an attachment this pass did not change is not written back ----------
 // On TBDR every attachment is written back to memory in full when the pass ends; Switch (Maxwell immediate-mode rendering) has no such cost.
-typedef struct { uint64_t ser, bytes; uint32_t lv, sl; int idx; uint8_t depth, state, ridx, drawn, why, load, wrote, wwhy, img, rast, fam_san; const char *wkey; int wslot; void *fam_tex; } sd_att;   // depth: 0 color 1 depth 2 stencil (the two parts of a combined depth-stencil texture are decided separately)   // state 0 undecided 1 needed 2 redundant; idx: color attachment index, -1 for depth
+typedef struct { uint64_t ser, bytes; uint32_t lv, sl, aw, ah; int idx; uint8_t depth, state, ridx, drawn, why, load, wrote, wwhy, img, rast, fam_san; const char *wkey; int wslot; void *fam_tex; } sd_att;   // aw/ah: the attachment extent at lv (sd_dead_scan's whole-clear test)   // depth: 0 color 1 depth 2 stencil (the two parts of a combined depth-stencil texture are decided separately)   // state 0 undecided 1 needed 2 redundant; idx: color attachment index, -1 for depth
 // Depth and stencil have independent store decisions, even in one combined texture.
 // Eight color targets therefore need ten records (XC2 uses the full set).
 enum { SD_ATT_MAX = 8 + 2 };
 static sd_att g_sd[SD_ATT_MAX]; static int g_nsd;
 static uint32_t g_sd_pend;   // udc_note_draw fast exit: bits 0..7 color slots needing wrote/rast, bit 8 depth, bit 9 stencil, bit 10 any attachment needing img/wrote
 static uint8_t g_sd_dup_mask;   // bit i: R.rt.color[i] duplicates an earlier slot in the open pass (checked once in rp_begin_ex_)
+static const uint8_t *g_sd_scan_p, *g_sd_scan_ret[8]; static int g_sd_scan_ret_n, g_sd_scan_ok, g_sd_scan_dclear;   // the open pass's store-dead scan start (rp_begin_ex_ records the opening draw's op and return stack; sd_dead_scan replays from there)
+static uint64_t g_sd_wdead_n, g_sd_wdead_bytes;   // written-but-dead stores elided by sd_dead_scan (the residency line's dead-store count)
 // Attachments this pass did not write (depth / stencil test only, color write mask 0, etc.) get their write-back changed to DontCare: the content is already in memory, saving one full write-back.
 // Verified on Mac (same-process screenshots match null control) and A19 Pro (private Depth32F_S8 / RGBA8 readback after DontCare differs in 0 places).
 // ---------- In-process A/B phases (DM_AB, measurement) ----------
@@ -12469,8 +12471,10 @@ static void wide_scale_region(NVNcopyRegion *r, double k) {
     long x0 = llround((double)r->xoffset * k), x1 = llround((double)(r->xoffset + r->width) * k);
     r->xoffset = (int)x0; r->width = (int)(x1 - x0);
 }
+static void sd_load_elide(MTL4RenderPassDescriptor *pd);
 static void *rp_begin_ex_(int clear_only) {
     if (g_enc) return (__bridge void *)g_enc;
+    g_sd_scan_ok = g_exec_cur && g_ret_n <= 8; g_sd_scan_p = g_exec_cur; g_sd_scan_ret_n = g_sd_scan_ok ? g_ret_n : 0; if (g_sd_scan_ok) memcpy(g_sd_scan_ret, g_ret, sizeof *g_ret * (size_t)g_ret_n); g_sd_scan_dclear = R.clear_d;   // sd_dead_scan's start: this pass's opening draw, replayed at its end
     bcp_img_seen_scan();
     if (g_nlc && !g_lc_landing) lc_take_rt(0xff);   // waiting lazy clears: this pass's load actions, or landed before it when overlapping (see lc_take_rt)
     g_enc_mode = clear_only; g_enc_geo_nocolor = g_geo_omit_colors; g_enc_dual_c0 = g_dual_c0; g_pass_swrite = g_pass_swst = g_pass_vbar = g_pass_order = g_pass_late_res = g_pass_vdraws = 0; g_rt_sub = 0; g_sm_pass = 0; g_fsp_pass = 0;
@@ -12699,6 +12703,7 @@ static void *rp_begin_ex_(int clear_only) {
             return NULL;
         }
     }
+    sd_load_elide(pd);   // a fully-covering opening draw overwrites every texel: its attachments load DontCare (sd_load_elide)
     // Bandwidth ledger: attachments with Load count as load, all attachments count as store (currently always Store)
     int nload = 0, natt = 0;
     for (int i = 0; i < R.rt.n; i++) {
@@ -12727,7 +12732,7 @@ static void *rp_begin_ex_(int clear_only) {
     {
         // A standalone clear has already stored before this pass; only a clear load action here writes this pass's tiles.
         for (int i = 0; i < R.rt.n && i < 8; i++) { MTLRenderPassColorAttachmentDescriptor *c = pd.colorAttachments[i]; if (!c.texture || bcrt_is(c.texture)) continue;
-            g_sd[g_nsd] = (sd_att){0}; g_sd[g_nsd].ser = R.rt.color[i]->serial; g_sd[g_nsd].bytes = att_bytes(c.texture, c.level); g_sd[g_nsd].lv = (uint32_t)c.level; g_sd[g_nsd].sl = (uint32_t)(c.texture.textureType == MTLTextureType3D ? c.depthPlane : c.slice); g_sd[g_nsd].idx = i; g_sd[g_nsd].load = c.loadAction == MTLLoadActionLoad || fam_san_c[i]; g_sd[g_nsd].wrote = R.clear_c[i] != 0; g_sd[g_nsd].rast = c.loadAction == MTLLoadActionClear && !fam_san_c[i]; g_sd[g_nsd].fam_san = fam_san_c[i]; g_sd[g_nsd].fam_tex = (__bridge void *)c.texture;
+            g_sd[g_nsd] = (sd_att){0}; g_sd[g_nsd].ser = R.rt.color[i]->serial; g_sd[g_nsd].bytes = att_bytes(c.texture, c.level); g_sd[g_nsd].lv = (uint32_t)c.level; g_sd[g_nsd].sl = (uint32_t)(c.texture.textureType == MTLTextureType3D ? c.depthPlane : c.slice); g_sd[g_nsd].idx = i; g_sd[g_nsd].aw = (uint32_t)mip_extent(c.texture.width, c.level); g_sd[g_nsd].ah = (uint32_t)mip_extent(c.texture.height, c.level); g_sd[g_nsd].load = c.loadAction == MTLLoadActionLoad || fam_san_c[i]; g_sd[g_nsd].wrote = R.clear_c[i] != 0; g_sd[g_nsd].rast = c.loadAction == MTLLoadActionClear && !fam_san_c[i]; g_sd[g_nsd].fam_san = fam_san_c[i]; g_sd[g_nsd].fam_tex = (__bridge void *)c.texture;
             if (!g_sd[g_nsd].wrote || !g_sd[g_nsd].rast) g_sd_pend |= 1u << i;
             g_sd_pend |= 1u << 10;
             g_nsd++;
@@ -12735,12 +12740,12 @@ static void *rp_begin_ex_(int clear_only) {
         id<MTLTexture> dt = pd.depthAttachment.texture, stt = pd.stencilAttachment.texture;
         uint64_t db = att_bytes(dt, pd.depthAttachment.level), sb = 0;
         if (stt) { int comb = stt.pixelFormat == MTLPixelFormatDepth32Float_Stencil8; sb = att_bytes(stt, pd.stencilAttachment.level) / (comb ? 5 : 1); if (stt == dt) db -= sb; }   // Combined format 5 bytes = depth 4 + stencil 1 (when only stencil is attached, only 1 is counted)
-        if (dt) { g_sd[g_nsd] = (sd_att){0}; g_sd[g_nsd].ser = R.rt.depth->serial; g_sd[g_nsd].bytes = db; g_sd[g_nsd].lv = (uint32_t)pd.depthAttachment.level; g_sd[g_nsd].sl = (uint32_t)pd.depthAttachment.slice; g_sd[g_nsd].idx = -1; g_sd[g_nsd].depth = 1; g_sd[g_nsd].load = pd.depthAttachment.loadAction == MTLLoadActionLoad || fam_san_d; g_sd[g_nsd].wrote = R.clear_d != 0; g_sd[g_nsd].fam_san = fam_san_d; g_sd[g_nsd].fam_tex = (__bridge void *)dt;
+        if (dt) { g_sd[g_nsd] = (sd_att){0}; g_sd[g_nsd].ser = R.rt.depth->serial; g_sd[g_nsd].bytes = db; g_sd[g_nsd].lv = (uint32_t)pd.depthAttachment.level; g_sd[g_nsd].sl = (uint32_t)pd.depthAttachment.slice; g_sd[g_nsd].idx = -1; g_sd[g_nsd].depth = 1; g_sd[g_nsd].aw = (uint32_t)mip_extent(dt.width, pd.depthAttachment.level); g_sd[g_nsd].ah = (uint32_t)mip_extent(dt.height, pd.depthAttachment.level); g_sd[g_nsd].load = pd.depthAttachment.loadAction == MTLLoadActionLoad || fam_san_d; g_sd[g_nsd].wrote = R.clear_d != 0; g_sd[g_nsd].fam_san = fam_san_d; g_sd[g_nsd].fam_tex = (__bridge void *)dt;
                   if (!g_sd[g_nsd].wrote) g_sd_pend |= 1u << 8;
                   g_sd_pend |= 1u << 10;
                   g_nsd++;
                   pd.depthAttachment.storeAction = MTLStoreActionUnknown; }
-        if (stt) { g_sd[g_nsd] = (sd_att){0}; g_sd[g_nsd].ser = R.rt.depth->serial; g_sd[g_nsd].bytes = sb; g_sd[g_nsd].lv = (uint32_t)pd.stencilAttachment.level; g_sd[g_nsd].sl = (uint32_t)pd.stencilAttachment.slice; g_sd[g_nsd].idx = -1; g_sd[g_nsd].depth = 2; g_sd[g_nsd].load = pd.stencilAttachment.loadAction == MTLLoadActionLoad || fam_san_s; g_sd[g_nsd].wrote = R.clear_s != 0; g_sd[g_nsd].fam_san = fam_san_s; g_sd[g_nsd].fam_tex = (__bridge void *)stt;
+        if (stt) { g_sd[g_nsd] = (sd_att){0}; g_sd[g_nsd].ser = R.rt.depth->serial; g_sd[g_nsd].bytes = sb; g_sd[g_nsd].lv = (uint32_t)pd.stencilAttachment.level; g_sd[g_nsd].sl = (uint32_t)pd.stencilAttachment.slice; g_sd[g_nsd].idx = -1; g_sd[g_nsd].depth = 2; g_sd[g_nsd].aw = (uint32_t)mip_extent(stt.width, pd.stencilAttachment.level); g_sd[g_nsd].ah = (uint32_t)mip_extent(stt.height, pd.stencilAttachment.level); g_sd[g_nsd].load = pd.stencilAttachment.loadAction == MTLLoadActionLoad || fam_san_s; g_sd[g_nsd].wrote = R.clear_s != 0; g_sd[g_nsd].fam_san = fam_san_s; g_sd[g_nsd].fam_tex = (__bridge void *)stt;
                    if (!g_sd[g_nsd].wrote) g_sd_pend |= 1u << 9;
                    g_sd_pend |= 1u << 10;
                    g_nsd++;
@@ -28345,8 +28350,10 @@ static void vis_need_scan(const uint8_t *next) {   // at a samples-passed reset 
 }
 static void draw(const p_draw *dw, const p_draw_idx *di);
 static void sd_need(sd_att *t, int why) { if (!t->state) { t->state = 1; t->why = (uint8_t)why; } }   // why: 1 a draw reads it as a texture 2 as an attachment, drawn before cleared 3 copy 4 texture clear 5 scanned to the end undecided 6 no start point / index unavailable
+static void sd_dead_scan(void);
 static void sd_finish(void) {
     if (!g_nsd) return;
+    sd_dead_scan();   // written attachments no later work in this submission reads before a whole clear become redundant (state 2); the rest stay needed below
     // Unchanged, loaded attachments already have their content in memory. Their proof depends only on writes in this pass, independently of future bindless readers or the optional lookahead.
     for (int i = 0; i < g_nsd; i++) sd_need(&g_sd[i], 6);   // Pass ended outside the list / index unavailable: always write back
     // If a combined depth-stencil compressed family attachment was cross-size sanitized on one plane and the other plane is stored, store both planes so both hold valid compressed blocks
@@ -28358,7 +28365,8 @@ static void sd_finish(void) {
         // A loaded color tile with no raster output or clear holds only the old memory contents. Storing it can overwrite image writes to the same texture
         // (Dark Souls' image-only AO pass). Mixed tile/image writers retain their store.
         int img_dead = t->depth == 0 && t->load && t->img && !t->rast;
-        int dead = (udc_dead || img_dead) && !(ds_store && t->depth && t->fam_tex == ds_tex);
+        int dead = (udc_dead || img_dead || t->state == 2) && !(ds_store && t->depth && t->fam_tex == ds_tex);   // state 2: written, but sd_dead_scan proved no later read before a whole clear
+        if (t->state == 2 && dead) { g_sd_wdead_n++; g_sd_wdead_bytes += t->bytes; }
         MTLStoreAction sa = dead ? MTLStoreActionDontCare : MTLStoreActionStore;
         if (t->depth == 1) [g_enc setDepthStoreAction:sa]; else if (t->depth == 2) [g_enc setStencilStoreAction:sa]; else [g_enc setColorStoreAction:sa atIndex:(NSUInteger)t->idx];
         if (t->wrote) fb_snap_invalidate(t->ser);   // a closed pass that wrote this color or depth/stencil target makes any pre-pass snapshot stale (Mario Tennis Fever #4058, Kirby #4115)
@@ -29229,6 +29237,194 @@ static int draw_samples_rt(NvProg *pr) {   // Keep storage-alias guards for reso
     return 0;
 }
 #undef DSR
+
+
+// Load elision (DM_NVN_LOAD_DEAD, on by default): when the draw that opens a pass provably writes every texel of
+// an attachment, that attachment's Load becomes DontCare. The proof (the coverage proof of the store-elision
+// comments): the vertex position xyz comes as-is from one attribute (dmsh_reflect raster_facts pos_attr, w the
+// constant 1 or the attribute's .w), the fragment does not discard or write sample_mask and writes the colour
+// index, and the state lets every covered texel through (no blending or logic operation or alpha test on the
+// target, a full channel mask, no alpha-to-coverage, fill mode, no depth or stencil test that could reject a
+// fragment, single sample, not 3D). The vertices (non-indexed, or 8/16/32-bit indexed) are read from CPU-visible
+// pool memory with no pending write over them, and their triangles cover the whole NDC square. Depth loads elide
+// the same way when the draw writes depth with the test off or ALWAYS. Anything unprovable keeps the Load.
+static int sd_load_dead_on(void) { static int v = -1; if (v < 0) { v = sw_mode("DM_NVN_LOAD_DEAD", 1); if (v != 1) MLOG("DM_NVN_LOAD_DEAD=%s: fully-covered attachment loads %s", getenv("DM_NVN_LOAD_DEAD"), v ? "elided in the DM_AB phases" : "kept (every attachment loads)"); } return sw_on(v); }
+static uint64_t g_sd_load_elided_n, g_sd_load_elided_bytes;
+static int sd_vpos(const p_draw *dw, const p_draw_idx *di, int ai, int w1, float out[][4], int *nv) {
+    if (ai < 0 || ai >= S.nattr || ai >= 32) return 0;
+    const va_st *at = &S.attr[ai]; int comps, half = 0, esz;
+    switch (at->fmt) { case 0x16: comps = 2; esz = 4; break; case 0x22: comps = 3; esz = 4; break; case 0x2E: comps = 4; esz = 4; break;
+        case 0x11: comps = 2; esz = 2; half = 1; break; case 0x1D: comps = 3; esz = 2; half = 1; break; case 0x29: comps = 4; esz = 2; half = 1; break;
+        default: return 0; }
+    if (!w1 && comps < 4) return 0;
+    int stream = at->stream; if (stream >= S.nstream || stream >= 16 || S.stream[stream].divisor) return 0;
+    uint32_t stride = S.stream[stream].stride; uint64_t vaddr = S.vbuf[stream].address, vsize = S.vbuf[stream].size;
+    if (!stride || !vaddr || !vsize) return 0;
+    int count = dw ? dw->count : di->count, prim = dw ? dw->prim : di->prim;
+    if (count < 3 || count > 6 || (prim != 4 && prim != 5 && prim != 6)) return 0;
+    if (dw ? (dw->ind || dw->mdi_cnt || dw->instances > 1 || dw->base_instance) : (di->ind || di->mdi_cnt || di->instances > 1 || di->base_instance)) return 0;
+    if (prim == 4 && di && S.restart.on) return 0;
+    int idx[6];
+    if (di) {
+        int isz = di->itype == 0 ? 1 : di->itype == 1 ? 2 : di->itype == 2 ? 4 : 0; if (!isz) return 0;
+        if (pend_hits(di->ibuf, (uint64_t)count * isz)) return 0;
+        void *mb; uint64_t mo; const uint8_t *base; if (!mtl_addr(di->ibuf, (uint64_t)count * isz, &mb, &mo) || !(base = [(__bridge id<MTLBuffer>)mb contents])) return 0;
+        for (int k = 0; k < count; k++) { const uint8_t *q = base + mo + (uint64_t)k * isz; idx[k] = (isz == 1 ? q[0] : isz == 2 ? (int)(q[0] | q[1] << 8) : (int)(q[0] | q[1] << 8 | q[2] << 16 | (uint32_t)q[3] << 24)) + di->base_vertex; }
+    } else for (int k = 0; k < count; k++) idx[k] = dw->first + k;
+    for (int k = 0; k < count; k++) {
+        uint64_t off = (uint64_t)idx[k] * stride + at->offset; if (idx[k] < 0 || off + (uint64_t)comps * esz > vsize) return 0;
+        if (pend_hits(vaddr + off, (uint64_t)comps * esz)) return 0;
+        void *mb; uint64_t mo; const uint8_t *base; if (!mtl_addr(vaddr + off, (uint64_t)comps * esz, &mb, &mo) || !(base = [(__bridge id<MTLBuffer>)mb contents])) return 0;
+        float v[4] = {0, 0, 0, 1};
+        for (int c = 0; c < comps; c++) { const uint8_t *q = base + mo + (uint64_t)c * esz;
+            if (half) { uint16_t h = (uint16_t)(q[0] | q[1] << 8); _Float16 fh; memcpy(&fh, &h, 2); v[c] = (float)fh; }
+            else memcpy(&v[c], q, 4); }
+        if (w1) v[3] = 1;
+        if (!(v[3] > 0) || v[2] < -v[3] || v[2] > v[3]) return 0;   // behind the eye or clipped in z: coverage is not the whole square by these vertices alone
+        out[k][0] = v[0] / v[3]; out[k][1] = v[1] / v[3]; out[k][2] = v[2] / v[3]; out[k][3] = v[3];
+    }
+    *nv = count; return 1;
+}
+static int sd_tri_covers(const float p[][4], int n, int prim) {
+    static const float corner[4][2] = {{-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
+    int tris[4][3], nt = 0;
+    if (prim == 4) { for (int k = 0; k + 2 < n; k += 3) { tris[nt][0] = k; tris[nt][1] = k + 1; tris[nt][2] = k + 2; nt++; } }
+    else if (prim == 5) { for (int k = 0; k + 2 < n; k++) { tris[nt][0] = k; tris[nt][1] = k + 1; tris[nt][2] = k + 2; nt++; } }
+    else { for (int k = 1; k + 1 < n; k++) { tris[nt][0] = 0; tris[nt][1] = k; tris[nt][2] = k + 1; nt++; } }
+    for (int c = 0; c < 4; c++) { int inside = 0;
+        for (int t = 0; t < nt && !inside; t++) {
+            const float *a = p[tris[t][0]], *b = p[tris[t][1]], *d = p[tris[t][2]];
+            float den = (b[1] - d[1]) * (a[0] - d[0]) + (d[0] - b[0]) * (a[1] - d[1]); if (den == 0) continue;
+            float l0 = ((b[1] - d[1]) * (corner[c][0] - d[0]) + (d[0] - b[0]) * (corner[c][1] - d[1])) / den;
+            float l1 = ((d[1] - a[1]) * (corner[c][0] - d[0]) + (a[0] - d[0]) * (corner[c][1] - d[1])) / den;
+            float l2 = 1 - l0 - l1;
+            inside = l0 >= -1e-4f && l1 >= -1e-4f && l2 >= -1e-4f;
+        }
+        if (!inside) return 0;
+    }
+    return nt > 0;
+}
+static void sd_load_elide(MTL4RenderPassDescriptor *pd) {
+    if (!sd_load_dead_on() || g_enc_mode || g_rp_layered || !g_exec_cur || !S.prog) return;
+    op_hdr h; memcpy(&h, g_exec_cur, sizeof h); const void *a = g_exec_cur + 8;
+    p_draw dwt; p_draw_idx dit; const p_draw *dw = NULL; const p_draw_idx *di = NULL;
+    if (h.op == OP_DRAW) dw = draw_rec(a, h.size, &dwt); else if (h.op == OP_DRAW_IDX) di = draw_idx_rec(a, h.size, &dit); else return;
+    if (S.rast_discard || S.tf_on || S.ms.a2c || S.ms.cov_mod || S.color.logic_op != NVN_LOGIC_OP_COPY || atest_on()) return;
+    if (g_rc_skip || S.dbnd.on) return;   // a conditional-render block or the depth bounds test (which reads the stored depth) can keep the opening draw from writing
+    if (S.poly.mode != NVN_POLYGON_MODE_FILL || S.poly.cull != NVN_FACE_NONE) return;   // fill, nothing culled
+    if (S.ds.st) return;   // a stencil test could reject fragments
+    __unsafe_unretained NvProg *pr = prog_get(S.prog); if (!pr || !pr->sh[0] || !pr->sh[1] || pr->sh[2] || pr->sh[3] || pr->sh[4]) return;
+    __unsafe_unretained NvShader *vs = pr->sh[0], *fs = pr->sh[1];
+    if (vs->rf.pos_attr < 0 || fs->rf.may_discard || fs->rf.writes_smask || !fs->rf.color_known) return;
+    float pos[6][4]; int nv = 0;
+    if (!sd_vpos(dw, di, vs->rf.pos_attr, vs->rf.pos_w1, pos, &nv) || !sd_tri_covers(pos, nv, dw ? dw->prim : di->prim)) return;
+    int dtest_ok = !S.ds.dt || S.ds.df == NVN_DEPTH_FUNC_ALWAYS;
+    for (int i = 0; i < R.rt.n && i < 8; i++) {
+        MTLRenderPassColorAttachmentDescriptor *c = pd.colorAttachments[i];
+        if (!c.texture || c.loadAction != MTLLoadActionLoad || c.texture.sampleCount != 1 || c.texture.textureType == MTLTextureType3D) continue;
+        if (!(fs->rf.color_mask >> i & 1) || ((S.chmask.mask >> (4 * i)) & 0xf) != 0xf || (S.color.blend_en >> i & 1) || !dtest_ok) continue;
+        NSUInteger aw = mip_extent(c.texture.width, c.level), ah = mip_extent(c.texture.height, c.level);
+        if (R.has_sc && !(R.sc.x <= 0 && R.sc.y <= 0 && R.sc.w >= (int)aw && R.sc.h >= (int)ah)) continue;
+        if (S.has_vp && !(S.vp[0][0] == 0 && S.vp[0][1] == 0 && S.vp[0][2] == (float)aw && S.vp[0][3] == (float)ah)) continue;
+        c.loadAction = MTLLoadActionDontCare; g_sd_load_elided_n++; g_sd_load_elided_bytes += att_bytes(c.texture, c.level);
+        PD("L %llu c%d load elided (fully-covering opening draw)", g_stat_pass + 1, i);
+    }
+    id<MTLTexture> dt = pd.depthAttachment.texture;
+    if (dt && pd.depthAttachment.loadAction == MTLLoadActionLoad && dt.sampleCount == 1 && dt.textureType != MTLTextureType3D && S.ds.dw && dtest_ok) {
+        NSUInteger aw = mip_extent(dt.width, pd.depthAttachment.level), ah = mip_extent(dt.height, pd.depthAttachment.level);
+        int sc_full = !R.has_sc || (R.sc.x <= 0 && R.sc.y <= 0 && R.sc.w >= (int)aw && R.sc.h >= (int)ah);
+        int vp_full = !S.has_vp || (S.vp[0][0] == 0 && S.vp[0][1] == 0 && S.vp[0][2] == (float)aw && S.vp[0][3] == (float)ah);
+        if (sc_full && vp_full) { pd.depthAttachment.loadAction = MTLLoadActionDontCare; g_sd_load_elided_n++; g_sd_load_elided_bytes += att_bytes(dt, pd.depthAttachment.level); PD("L %llu d load elided (fully-covering opening draw)", g_stat_pass + 1); }
+    }
+}
+void mtl_load_elided_stats(uint64_t *n, uint64_t *bytes) { *n = g_sd_load_elided_n; *bytes = g_sd_load_elided_bytes; }
+
+// Written-but-dead store trimming (DM_NVN_STORE_DEAD, on by default): a written attachment whose content no later
+// work in this submission reads before a whole clear overwrites it is stored DontCare instead of written back.
+// sd_dead_scan replays state from the draw that opened the pass (g_sd_scan_p, recorded in rp_begin_ex_) in real
+// replay order and decides each written, undecided attachment: needed when a later draw reads it through a direct
+// texture/image binding (unknown bindless handles count as reads), when a copy, dispatch or texture clear may
+// touch it, or when it is drawn into again before a whole clear; redundant when a whole clear of its subresource
+// (full channel mask, full scissor) lands first. Depth/stencil also count as redundant when the scan reaches the
+// submission's end unread and this pass itself loaded them with a clear (the game's per-frame depth clear: the
+// next frame clears before any read, and nothing presents depth). Reads inside this pass do not count: fb_prepare
+// answers them from the tile or a snapshot, not from memory. Anything unprovable stays needed (sd_need why 5/6).
+static int sd_store_dead_on(void) { static int v = -1; if (v < 0) { v = sw_mode("DM_NVN_STORE_DEAD", 1); if (v != 1) MLOG("DM_NVN_STORE_DEAD=%s: written-but-dead attachment stores %s", getenv("DM_NVN_STORE_DEAD"), v ? "elided in the DM_AB phases" : "kept (every written attachment is stored)"); } return sw_on(v); }
+static int sd_att_slot(const p_set_rt *r, const sd_att *t) {   // the attachment's slot in r: 0..7 color, 8 depth/stencil, -1 absent (subresource by serial + view level/layer)
+    uint64_t ser; int lv, sl;
+    if (t->depth) { rt_sub(r, 8, &ser, &lv, &sl); return ser == t->ser && lv == (int)t->lv && sl == (int)t->sl ? 8 : -1; }
+    for (int j = 0; j < r->n && j < 8; j++) { rt_sub(r, j, &ser, &lv, &sl); if (ser == t->ser && lv == (int)t->lv && sl == (int)t->sl) return j; }
+    return -1;
+}
+static int sd_sc_full(const sd_att *t) { return !R.has_sc || (R.sc.x <= 0 && R.sc.y <= 0 && R.sc.w >= (int)t->aw && R.sc.h >= (int)t->ah); }
+static int sd_draw_reads(NvProg *pr, uint64_t ser) {   // 1 = the draw may read ser (direct bindings resolved; unknown handles count), 0 = provably not
+    if (!pr) return 1;
+    for (int st = 0; st < 5; st++) { __unsafe_unretained NvShader *sh = pr->sh[st]; if (!sh) continue;
+        if (sh->rf.dyn || sh->rf.pool) return 1;
+        for (int i = 0; i < sh->rf.nb; i++) { const nvn_rbind *b = &sh->rf.b[i];
+            if (b->kind == NVN_RB_TEXD || b->kind == NVN_RB_TEXA || b->kind == NVN_RB_TEXH || b->kind == NVN_RB_TEXP || b->kind == NVN_RB_IMGU || b->kind == NVN_RB_IMGQ || b->kind == NVN_RB_IMGP || b->kind == NVN_RB_TBUFU || b->kind == NVN_RB_GMEM || b->kind == NVN_RB_SBUFP || b->kind == NVN_RB_SBUFU || b->kind == NVN_RB_SBUFQ) return 1;
+            int texu = b->kind == NVN_RB_TEXU;
+            if (!texu && b->kind != NVN_RB_IMG && b->kind != NVN_RB_TEX && b->kind != NVN_RB_TBUF) continue;
+            for (int k = 0, n = texu && b->n ? b->n : 1; k < n; k++) {
+                uint64_t h = texu ? 0 : b->kind == NVN_RB_IMG ? (b->reg < 32 && sh->stage < 6 ? bound_img(sh->stage, b->reg) : 0) : (sh->stage < 6 ? bound_tex(sh->stage, b->reg) : 0);
+                int tid = texu ? ubo_tex_id(b->n ? ubo_handle(st, b->reg, b->off + 8 * k) : ubo_bind_handle(st, b)) : bound_tex_id(h);
+                if (tid >= 0 && tid_ser(tid) == ser) return 1;
+            }
+        }
+    }
+    return 0;
+}
+static int draw_needs_dual_c0(NvProg *pr);
+static void sd_dead_scan(void) {
+    if (!sd_store_dead_on() || !g_sd_scan_ok || !g_sd_scan_p) return;
+    if (g_vis_counting || rt_dup_has(&R.rt)) return;   // visibility-slot and duplicate-slot splits are not mirrored below
+    int left = 0; for (int i = 0; i < g_nsd; i++) if (g_sd[i].wrote && !g_sd[i].state) left++;
+    if (!left) return;
+    static typeof(S) Ssave; memcpy(&Ssave, &S, sizeof S);
+    typeof(R.sc) sc0 = R.sc; int has_sc0 = R.has_sc, pso_dirty = g_pso_dirty, dss_dirty = g_dss_dirty;
+    p_set_rt srt = R.rt; int phase = 0, dual0 = g_enc_dual_c0, pdraws = 0;   // phase 0: still inside this pass; 1: the pass has ended in replay order
+    op_cursor cur = {.p = g_sd_scan_p, .ret_n = g_sd_scan_ret_n, .pass_multi = 1}; memcpy(cur.ret, g_sd_scan_ret, sizeof *g_sd_scan_ret * (size_t)g_sd_scan_ret_n);
+    for (int guard = 0; guard < 200000 && left; guard++) {
+        const uint8_t *q; op_hdr hq; const void *aq;
+        if (!op_next(&cur, &q, &hq, &aq)) break;
+        if (cur.bad) break;
+        switch (hq.op) {
+            case OP_SET_RT: { const p_set_rt *r = aq;
+                if (phase == 0 && rtc_on() && rt_same(&srt, r)) { srt = *r; break; }   // exact same-target continuation: still this pass (a leading subset is treated as ended: conservative)
+                phase = 1; srt = *r; break; }
+            case OP_CLEAR_COLOR: { const p_clear_color *c = aq;
+                if (phase == 0) phase = 1;   // a clear ends a continued pass before it lands
+                for (int i = 0; i < g_nsd; i++) { sd_att *t = &g_sd[i]; if (t->state || !t->wrote || t->depth) continue;
+                    if (sd_att_slot(&srt, t) == c->index) { if ((c->mask & 0xf) == 0xf && sd_sc_full(t)) { t->state = 2; left--; } else sd_need(t, 2), left--; } }
+                break; }
+            case OP_CLEAR_DS: { const p_clear_ds *c = aq;
+                if (phase == 0) phase = 1;
+                for (int i = 0; i < g_nsd; i++) { sd_att *t = &g_sd[i]; if (t->state || !t->wrote || !t->depth) continue;
+                    if (sd_att_slot(&srt, t) == 8) { int whole = t->depth == 1 ? c->depth_mask : (c->stencil_mask & 0xff) == 0xff;
+                        if (whole && sd_sc_full(t)) { t->state = 2; left--; } else if (t->depth == 1 ? c->depth_mask : c->stencil_mask) sd_need(t, 2), left--; } }
+                break; }
+            case OP_DRAW: case OP_DRAW_IDX: case OP_MULTI_DRAW: case OP_DRAW_TEX: {
+                __unsafe_unretained NvProg *pr = hq.op == OP_DRAW_TEX ? nil : (S.prog ? prog_get(S.prog) : nil);
+                if (phase == 0) {   // splits the scan does not mirror end the pass here: a dual-source change, a scissor leaving the render area, a long pass the segmented submission may cut
+                    if (++pdraws > 64 || (pr && draw_needs_dual_c0(pr) != dual0)) phase = 1;
+                    else if (R.has_sc) for (int i = 0; i < g_nsd; i++) { sd_att *t = &g_sd[i]; if (t->wrote && ((long)R.sc.x + R.sc.w > (long)t->aw || (long)R.sc.y + R.sc.h > (long)t->ah)) { phase = 1; break; } }
+                }
+                for (int i = 0; i < g_nsd; i++) { sd_att *t = &g_sd[i]; if (t->state || !t->wrote) continue;
+                    if (sd_draw_reads(pr, t->ser)) { sd_need(t, 1); left--; continue; }   // a read in either phase: in phase 0 the host splits the pass and reads the stored content (or a tile snapshot of it)
+                    if (phase == 1 && sd_att_slot(&srt, t) >= 0) { sd_need(t, 2); left--; } }   // drawn into again before a whole clear: the old content may blend or depth-test
+                break; }
+            case OP_COPY_T2T: case OP_COPY_T2B: case OP_COPY_B2T: case OP_COPY_STRIDE: case OP_DISPATCH: case OP_CLEAR_TEX: case OP_RT_DISPATCH: case OP_AS_BUILD: case OP_AS_COPY:
+                phase = 1;
+                for (int i = 0; i < g_nsd; i++) if (!g_sd[i].state && g_sd[i].wrote) { sd_need(&g_sd[i], 3); left--; }
+                break;
+            default: state_op(hq.op, aq); break;
+        }
+    }
+    if (!cur.bad) for (int i = 0; i < g_nsd; i++) { sd_att *t = &g_sd[i];   // the submission ended: depth/stencil this pass loaded with a clear are cleared again before any read
+        if (!t->state && t->wrote && t->depth && g_sd_scan_dclear) t->state = 2; }
+    memcpy(&S, &Ssave, sizeof S); R.sc = sc0; R.has_sc = has_sc0; g_pso_dirty = pso_dirty; g_dss_dirty = dss_dirty;
+}
+
 // The whole render pass's need for depth / stencil (bits: 1 depth 2 stencil; 3 = both needed or cannot be proven). Starting from the draw that opens the render pass, scan in real replay order to the end of the render pass:
 // the attached clears and this draw's state are counted first; later draws accumulate by their depth-stencil state; anything unprovable such as a mid-pass clear or nesting too deep is treated as both needed
 // Pure-clear render pass hoisting: when a render pass is opened, scan forward, and if the shape is "several draws of this render pass -> several groups (SetRenderTargets + only clears) -> back to the same targets as this render pass",
@@ -40847,6 +41043,7 @@ void mtl_vbuf_stats(uint64_t *resolve, uint64_t *reuse, uint64_t *set, uint64_t 
 void mtl_use_stats(uint64_t *call, uint64_t *skip) { *call = 0; *skip = 0; }
 void mtl_bw(uint64_t *load, uint64_t *store, uint64_t *full) { *load = g_bw_load; *store = g_bw_store; *full = g_pass_full_rw; }
 uint64_t mtl_udc_saved_bytes(void) { return g_udc_saved_bytes; }
+void mtl_wdead_stats(uint64_t *n, uint64_t *bytes) { *n = g_sd_wdead_n; *bytes = g_sd_wdead_bytes; }   // sd_dead_scan's written-but-dead elisions (the residency line)
 int mtl_has_window(void) { return front_metal_layer() != NULL; }
 int mtl_link_active(void) { return link_on(); }
 int mtl_link_stalled(void) { return __atomic_load_n(&g_stall_t0, __ATOMIC_RELAXED) != 0; }   // the display link has gone silent and mtl_present_wait drops frames (see STALL_NS) until it calls back
