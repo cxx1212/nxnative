@@ -248,6 +248,10 @@ def header_one(g):
     if g.get('pso_gpu', ''): print(f'{g.id}: pso_gpu is ignored: iOS offline pipeline archives are selected by --gpu / DM_PSO_GPUS (default none)', file=sys.stderr)
     rs = g.get('render_scale', '1.0')   # the render scale the game was tested with (the launcher's Render scale default, DM_RENDER_SCALE; only offered with a render scale stub): 0.5 to 1.0 in 0.05 steps, 1.0 = the game's own size
     if not re.fullmatch(r'0\.(5\d|6\d|7\d|8\d|9\d)|1\.0', rs) or round(float(rs) * 20) != float(rs) * 20: sys.exit(f'{g.id}: render_scale must be 0.5 to 1.0 in 0.05 steps: {rs}')
+    nc = g.get('nvn_cut', '64')   # segmented submission segment size in draws (nvn_mtl.m cut_draws; DM_NVN_CUT overrides): larger segments commit fewer command buffers, for submit-bound games whose per-commit prepare work dominates
+    if not nc.isdigit() or not 0 <= int(nc) <= 4096: sys.exit(f'{g.id}: nvn_cut must be 0 to 4096 draws: {nc}')
+    tms = g.get('tex_mip_skip', '0')   # static texture top-mip skipping default (nvn_mip_skip.h; DM_NVN_TEX_MIP_SKIP and the launcher's Texture quality override it): 0 = original, 1 = skip the finest mip of large block-compressed textures, 2 = skip two
+    if tms not in ('0', '1', '2'): sys.exit(f'{g.id}: tex_mip_skip must be 0, 1 or 2: {tms}')
     if g.get('enc_thread', ''): print(f'{g.id}: enc_thread is ignored: Metal encoding runs on its own thread for every game (DM_NVN_ENC_THREAD=0 turns it off)', file=sys.stderr)   # a profile written before the key went (a build folder's derived one)
     cp = g.get('core_preempt', 'off')   # same-core preemption approximation (hle_thread.c): on / off
     if cp not in ('on', 'off'): sys.exit(f'{g.id}: core_preempt must be on or off: {cp}')
@@ -333,6 +337,8 @@ def header_one(g):
          f'#define DM_GAME_UE_FPS_CVAR {q(ufc)}',
          f'#define DM_GAME_PRESENT_SNAP {int(ps == "on")}',
          f'#define DM_GAME_RENDER_SCALE {rs}',
+         f'#define DM_GAME_NVN_CUT {nc}',
+         f'#define DM_GAME_TEX_MIP_SKIP {tms}',
          *([f'#define DM_GAME_SHARED_FONT_TTF {int(sf == "ttf")}'] if g.get('shared_font', '') else []),   # without the key the host decides by the SDK version (hle_sdk16.c)
          f'#define DM_GAME_PAD_LAYOUT {("simple", "full", "touch").index(pl)}',
          f'#define DM_GAME_OPMODE {int(om == "console")}',

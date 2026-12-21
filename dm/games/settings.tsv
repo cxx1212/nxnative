@@ -77,6 +77,7 @@ DM_CHEAT_SLOT11	toggle	杀敌数最大/!杀敌数最大	0	fixups:OPW4_CHEATS	游
 DM_CHEAT_SLOT12	toggle	硬币使用不减/!硬币使用不减	0	fixups:OPW4_CHEATS	游戏	硬币使用不减	金手指
 DM_CHEAT_SLOT13	toggle	任务时间不超7秒/!任务时间不超7秒	0	fixups:OPW4_CHEATS	游戏	任务时间不超7秒	金手指
 DM_CHEAT_SLOT14	toggle	倒计时无限/!倒计时无限	0	fixups:OPW4_CHEATS	游戏	倒计时无限	金手指
+DM_NVN_TEX_MIP_SKIP	choice	0=原画质,1=推荐,2=流畅	DM_GAME_TEX_MIP_SKIP	gfxapi:nvn	性能	纹理质量	跳过大纹理的最高一级细节，省显存带宽、降发热，近处纹理略糊。下次启动生效。
 DM_FPS_THERMAL_CAP	toggle	-	1	platform:ios	性能	发热限帧	设备发热或低电量模式时自动把帧率上限降到 30 帧，恢复后自动解除。
 DM_WIDE_FALLBACK	toggle	-	1	platform:ios	性能	宽屏故障回退	宽屏下画面冻结或崩溃时自动退回 16:9 并给出提示，可在启动页重新开启宽屏。
 DM_PRESENT_SNAP	toggle	-	DM_GAME_PRESENT_SNAP	gfxapi:nvn	性能	帧缓冲	最多增加一帧显示延迟。

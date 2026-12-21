@@ -45,7 +45,7 @@ render_base	1600x900 1600x900
 # 44-48 fps (GPU p50 16.5 ms, spikes to 78 ms, submit p95 16 ms) and even the 30 fps cap dropped 29-41% of frames;
 # 0.75 renders 1200x675 (56% of the pixels). MTL4 pipelines on: the pipeline archive and hybrid pipelines (v1
 # shipped the launcher default off, as Mario Wonder's final3 did)
-render_scale	0.60
+render_scale	0.50
 
 # ---- Presentation ----
 # The Switch version steps its game a fixed amount per update at 30 fps in battle: a KIDS task waits out 1/30 s and
@@ -59,6 +59,8 @@ fps_target	60
 # The updates do not wait for the presents, so holding late frames only paces the screen (Age of Calamity).
 fps_hold	on
 op_mode	handheld
+nvn_cut	256
+tex_mip_skip	1
 # KTGL binds whole mesh pools and its soldiers' attributes feed integer shader inputs (Age of Calamity: millions of
 # vertices a frame over the bound ranges); only over the vertices each draw reads.
 
