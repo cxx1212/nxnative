@@ -35,7 +35,6 @@ sys_resource	0x0
 # ---- Textures ----
 # Movie frames (webm, NV12 to a buffer): as on Age of Calamity, the game copies each frame into CPU-visible textures and
 # publishes them with nvnMemoryPoolFlushMappedRange; without the upload the movies stay black.
-tex_flush_upload	on
 
 # ---- Graphics ----
 # The 3D views' base size, docked then handheld (README.md, Render scale): KTGL sizes its views from a 1600x900 base
@@ -46,7 +45,7 @@ render_base	1600x900 1600x900
 # 44-48 fps (GPU p50 16.5 ms, spikes to 78 ms, submit p95 16 ms) and even the 30 fps cap dropped 29-41% of frames;
 # 0.75 renders 1200x675 (56% of the pixels). MTL4 pipelines on: the pipeline archive and hybrid pipelines (v1
 # shipped the launcher default off, as Mario Wonder's final3 did)
-render_scale	0.6
+render_scale	0.60
 
 # ---- Presentation ----
 # The Switch version steps its game a fixed amount per update at 30 fps in battle: a KIDS task waits out 1/30 s and
@@ -61,7 +60,6 @@ fps_target	60
 fps_hold	off
 # KTGL binds whole mesh pools and its soldiers' attributes feed integer shader inputs (Age of Calamity: millions of
 # vertices a frame over the bound ranges); only over the vertices each draw reads.
-vconv_range	on
 
 # ---- Shader split ----
 # NVN near = 0 at device setup (Persona 5 Strikers, same SDK and engine generation).

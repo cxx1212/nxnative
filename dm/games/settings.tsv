@@ -86,4 +86,4 @@ DM_PSO_WARM_MAX	choice	0=无限制,3000=3000,6000=6000,12000=12000,20000=20000,3
 DM_NVN_ENC_THREAD	toggle	-	1	gfxapi:nvn	性能	编码线程
 DM_FPS_HOLD	toggle	on/off	DM_GAME_FPS_HOLD	DM_GAME_FPS_TARGET!=0	性能	延迟时保持帧
 DM_METAL_HUD	toggle	-	0	always	性能	性能 HUD
-DM_WINDOW_TOP	toggle	-	0	platform:mac	Game	窗口置顶	让游戏窗口保持在其他窗口之上。
+DM_WINDOW_TOP	toggle	-	0	platform:mac	游戏	窗口置顶	让游戏窗口保持在其他窗口之上。
