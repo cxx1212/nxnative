@@ -1,6 +1,6 @@
 # River City: Rival Showdown (`0100C0401921A000`)
 
-The [profile](game.tsv) registers Switch update 1.0.4 (`v262144`). It uses Unity 2020.3.36f1 IL2CPP, FMOD, Nintendo SDK 14.3.0 and NVN 55.15. The host loads `main`, `subsdk0` (NintendoSDK_movie) and `sdk`.
+The [profile](game.tsv) registers Switch updates 1.0.4 (`v262144`) and 1.0.3 (`v196608`). It uses Unity 2020.3.36f1 IL2CPP, FMOD, Nintendo SDK 14.3.0 and NVN 55.15. The host loads `main`, `subsdk0` (NintendoSDK_movie) and `sdk`. The 1.0.3 build shares 1.0.4's `sdk`/`subsdk0` and its shader set (6,919 shaders, census-identical), so the tables generated from 1.0.3 cover 1.0.4 (`shader_covers`); its fourteen published cheats are build-time stubs (`patches.py`, the `RCRS_CHEATS` fixup).
 
 ## What it needs
 
@@ -17,3 +17,4 @@ Run the command printed by `scripts/build_ipa_from_nsp.py --platform mac`. At th
 - At a 2560 × 1440 drawable, on-screen presentations averaged **60.0 fps** over 7.0 seconds at the title and **59.8 fps** over 6.0 seconds standing in the opening fight. The 95th-percentile presentation interval was 16.67 ms in both samples. The game requested one refresh per present at 60 Hz.
 - A 71-second repeat used `DM_ALIAS_SIZE=0x138000000` and `DM_STACK_SIZE=0x10000000` to reproduce the profile's compact layout on the Mac. The first fight reached +4.56 GiB in the live region table and averaged **59.9 fps** over 8.0 seconds. The host exited cleanly with no `[RED]` lines. Reusing the prepared pipelines cut startup audio underruns to 0.10 seconds of zero padding. The next 10,000 logged audio callbacks had zero underruns.
 - Later gameplay, multiplayer, save reload, the base version and iOS gameplay remain unverified. Final Mac app and iOS builds were skipped.
+- 1.0.3 (iPhone): the rewriter's eight cheat stubs were verified by disassembly against the published cheat file's cave bodies (the HP/SP setters, the exp add, the speed factor constants 1.0/2.0/3.0, the damage subtract); the launcher list generates the fourteen cheat switches defaulting off and handheld mode. Device testing is pending: the first test watches the footprint curve through the first fight and beyond (the alias region reaches +4.52 GiB of mappings against the phone's per-app limit), save reload, later areas, multiplayer, and each cheat switch.

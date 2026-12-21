@@ -77,6 +77,20 @@ DM_CHEAT_SLOT11	toggle	杀敌数最大/!杀敌数最大	0	fixups:OPW4_CHEATS	游
 DM_CHEAT_SLOT12	toggle	硬币使用不减/!硬币使用不减	0	fixups:OPW4_CHEATS	游戏	硬币使用不减	金手指
 DM_CHEAT_SLOT13	toggle	任务时间不超7秒/!任务时间不超7秒	0	fixups:OPW4_CHEATS	游戏	任务时间不超7秒	金手指
 DM_CHEAT_SLOT14	toggle	倒计时无限/!倒计时无限	0	fixups:OPW4_CHEATS	游戏	倒计时无限	金手指
+DM_CHEAT_SLOT1	toggle	体力不减/!体力不减	0	fixups:RCRS_CHEATS	游戏	体力不减	金手指
+DM_CHEAT_SLOT2	toggle	气力不减/!气力不减	0	fixups:RCRS_CHEATS	游戏	气力不减	金手指
+DM_CHEAT_SLOT3	toggle	升级点数不减/!升级点数不减	0	fixups:RCRS_CHEATS	游戏	升级点数不减	金手指
+DM_CHEAT_SLOT4	toggle	金钱9999999/!金钱9999999	0	fixups:RCRS_CHEATS	游戏	金钱9999999	金手指
+DM_CHEAT_SLOT5	toggle	道具不减/!道具不减	0	fixups:RCRS_CHEATS	游戏	道具不减	金手指
+DM_CHEAT_SLOT6	toggle	经验×8/!经验×8	0	fixups:RCRS_CHEATS	游戏	经验×8	金手指
+DM_CHEAT_SLOT7	toggle	经验×16/!经验×16	0	fixups:RCRS_CHEATS	游戏	经验×16	金手指
+DM_CHEAT_SLOT8	toggle	速度提升1/!速度提升1	0	fixups:RCRS_CHEATS	游戏	速度提升1	金手指
+DM_CHEAT_SLOT9	toggle	速度提升2/!速度提升2	0	fixups:RCRS_CHEATS	游戏	速度提升2	金手指
+DM_CHEAT_SLOT10	toggle	速度提升3/!速度提升3	0	fixups:RCRS_CHEATS	游戏	速度提升3	金手指
+DM_CHEAT_SLOT11	toggle	伤害×2/!伤害×2	0	fixups:RCRS_CHEATS	游戏	伤害×2	金手指
+DM_CHEAT_SLOT12	toggle	伤害×4/!伤害×4	0	fixups:RCRS_CHEATS	游戏	伤害×4	金手指
+DM_CHEAT_SLOT13	toggle	伤害×8/!伤害×8	0	fixups:RCRS_CHEATS	游戏	伤害×8	金手指
+DM_CHEAT_SLOT14	toggle	一击杀/!一击杀	0	fixups:RCRS_CHEATS	游戏	一击杀	金手指
 DM_FPS_THERMAL_CAP	toggle	-	1	platform:ios	性能	发热限帧	设备发热或低电量模式时自动把帧率上限降到 30 帧，恢复后自动解除。
 DM_WIDE_FALLBACK	toggle	-	1	platform:ios	性能	宽屏故障回退	宽屏下画面冻结或崩溃时自动退回 16:9 并给出提示，可在启动页重新开启宽屏。
 DM_PRESENT_SNAP	toggle	-	DM_GAME_PRESENT_SNAP	gfxapi:nvn	性能	帧缓冲	最多增加一帧显示延迟。

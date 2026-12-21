@@ -9,11 +9,17 @@ program_id	0100C0401921A000
 name	River City: Rival Showdown
 ipa	RiverCityRivalShowdown.ipa
 app_category	public.app-category.games
+pad_layout	full
 
 # ---- Versions ----
 build	v262144	1.0.4	main=194fa1c61d568bdd1b91d5abb0b5c634	subsdk0=c781dd63daf0ddcdb9975da50a198f93	sdk=2aef2cffb104ee7c9e212fd2f4c731e9
-package	v262144
-shader_versions	v262144
+# 1.0.3: sdk/subsdk0 are 1.0.4's, and its shader census matches 1.0.4's shader for shader (6,919: 6,908 in Data
+# plus 11 in main), so the tables generated from it cover 1.0.4; its fourteen published cheats are build-time
+# stubs (patches.py)
+build	v196608	1.0.3	main=ba3120c94c4b386eb074dd6870397ea2	rtld=8e405c8a464734d8f71c2c1be2dac518	subsdk0=c781dd63daf0ddcdb9975da50a198f93	sdk=2aef2cffb104ee7c9e212fd2f4c731e9
+package	v196608
+shader_versions	v196608
+shader_covers	v262144
 
 # ---- Files ----
 modules	main subsdk0 sdk
@@ -28,6 +34,12 @@ mem_alias	0x138000000
 mem_stack	0x10000000
 app_pool	0xCD500000
 sys_resource	0x1000000
+
+# ---- Presentation ----
+# The game steps natively at 60 Hz (README.md), so no fps_target: the host keeps the game's own present interval.
+# Handheld (720p) keeps the render targets and Unity's texture residency smallest against the iPhone's per-app
+# memory limit, the profile's main risk (README.md, Memory)
+op_mode	handheld
 
 # ---- Shader split ----
 shader_groups	/Data/=data

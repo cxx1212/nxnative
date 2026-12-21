@@ -607,6 +607,7 @@ static void read_layout(module_t *m, const char *dir) {
         else if (!strcmp(key, "CHEAT_COUNT")) m->cheat_count = (uint32_t)v;
         else if (!strcmp(key, "LM2_CHEATS")) m->cheat_stubs = (uint32_t)v;
         else if (!strcmp(key, "OPW4_CHEATS")) m->cheat_stubs = (uint32_t)v;
+        else if (!strcmp(key, "RCRS_CHEATS")) m->cheat_stubs = (uint32_t)v;
         else if (!strcmp(key, "LIQUID_RENDER_PERIOD")) m->liquid_render_period = v;
         else if (!strcmp(key, "MONOLITH_INTERVAL")) m->monolith_interval = v;
         else if (!strcmp(key, "ALIAS_CUT")) {
