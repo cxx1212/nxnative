@@ -7,8 +7,11 @@ from nso_asm import ADRP, B, Stub, LDRW, LDRS, LDRX, STRX, CBZW, MOVZW, MOVX, MO
 # for this build (build ID D50E5061674139A1, which is this main's build ID): code-cave bodies called from hooks in main,
 # plus four single-instruction writes. The iPhone's signed code pages refuse the cheat VM's run-time text writes
 # (hle_cheats.c turns such a cheat off there), so each cheat is a stub: while its switch is on it runs the cave body,
-# while off the game's own instruction (state +0xc0 + 4*(slot-1), written by the host from DM_CHEAT_SLOT1..14,
-# loader.c; settings.tsv rows default off). The cave bodies are transplanted word for word, their internal branches
+# while off the game's own instruction (state +0x120 + 4*(slot-1), written by the host from DM_CHEAT_SLOT1..14,
+# loader.c; settings.tsv rows default off). The slots moved off +0xc0 in the 2026-12-22 fix build: +0xe0..+0x10f
+# is the wider screen's slot block (loader.c's screen-shape constants, hle_nvn.c's wide rescue zeroing), which
+# overlapped slots 9-16 there. Each stub also counts its firings in the state page (applied +0x160, fallback
+# +0x1a0, bad-link +0x1e0, each +4*(slot-1)) so a device log proves the switches reach the stubs (hle_nvn.c). The cave bodies are transplanted word for word, their internal branches
 # keeping their offsets; a body's ret becomes a branch back to the hook's next instruction, except the partner-points
 # body, whose ret is the cheat (it returns 9999 from a leaf getter, so the stub restores x16 and returns). The wrapper
 # saves and restores x16 and touches no flags, so a site keeps its registers either way; x16/w17 are also free at
@@ -27,10 +30,13 @@ def frame_step(ctx):
     PUSH20, POP20 = 0xF81F0FF4, 0xF84107F4                     # str x20,[sp,#-16]! / ldr x20,[sp],#16
     def orig_word(site, orig):
         fs_site(site, orig); return struct.unpack('<I', bytes.fromhex(orig))[0]
+    SLOT0, CTR_APPLIED, CTR_FALLBACK, CTR_BADLINK = 0x120, 0x160, 0x1A0, 0x1E0   # state-page cheat slots and firing counters (loader.c writes the slots, zeroes the counters)
+    def count(st, base_off, slot):   # x16 = the state page (the wrapper's adrp, or side()'s own): bump one firing counter; add sets no flags, so a side test's cmp survives
+        st.w(LDRW(17, 16, base_off + 4 * (slot - 1))); st.w(0x11000400 | (17 << 5) | 17); st.w(0xB9000000 | (((base_off + 4 * (slot - 1)) // 4) << 10) | (16 << 5) | 17)   # ldr w17,[x16,#ctr]; add w17,w17,#1; str w17,[x16,#ctr]
     def cheat(slot, site, orig, body, why, ret=False, save_x20=False):
         ow = orig_word(site, orig)
         st = Stub(ctx)
-        st.w(PUSH16); st.adrp(16, STATE); st.w(LDRW(16, 16, 0xC0 + 4 * (slot - 1))); st.cbz(16, 'orig'); st.w(POP16)
+        st.w(PUSH16); st.adrp(16, STATE); st.w(LDRW(17, 16, SLOT0 + 4 * (slot - 1))); st.cbz(17, 'orig'); count(st, CTR_APPLIED, slot); st.w(POP16)
         if save_x20: st.w(PUSH20)
         if callable(body): body(st)
         else:
@@ -46,24 +52,61 @@ def frame_step(ctx):
     # The side flag the battle cheats read: [x21+8] -> +0x2b0 -> +0x118 -> +0xf0 -> byte +0x232 (0 = the player's side).
     # Every link is pointer-checked: the chain's sub-objects are absent for some battle entities (the published cave walks
     # it unchecked and the game faults at the +0xf0 load when a link is null or a small non-pointer, seen on device
-    # 2026-12-21 with switches 1/2/5/6 on). A bad link branches to the body's own no-cheat path, so the game's instruction runs as if the
-    # switch were off. The side test itself (ldrb + cmp) is the cave's, unchanged.
-    def side(st, null_label, reg=0, base=21, words=(0xF94006A0, 0xF9415800, 0xF9408C00, 0xF9407800, 0x3948C800, 0x7100001F)):
-        def guard(r):   # a missing link reads as 0 or a small non-pointer (0xff00 seen on device): anything under 1 MB is no object here
+    # 2026-12-21 with switches 1/2/5/6 on). The 2026-12-22 fix build adds the game's own validity test and a fallback,
+    # after the merged build's cheats had no effect in crowd battles: the game itself reads the side only when the
+    # second link's kind byte (+6) is at most 1 (main+0x1955c: ldrb [B+6]; cmp #1; b.hi skip; ldr [B+0xf0]...), so a
+    # crowd entity whose B is another kind carries no side object at +0xf0 and the old guard's garbage byte (or a
+    # small non-pointer link) sent the stub down the no-cheat path. The primary chain now checks that kind byte, and
+    # slots 1/2 fall back to the chain the game's damage code itself uses (main+0x1dc60: [[x21+0x10]+0x118] -> +0xf0
+    # -> +0x232, null-checked), which reaches the side for hit contexts the primary chain misses. A link that is
+    # still bad runs the body's own no-cheat path. Each outcome bumps its state-page counter (applied / fallback /
+    # bad-link), so the next device log shows which path each cheat took. The side test itself (ldrb + cmp) is the
+    # cave's, unchanged.
+    def side(st, null_label, reg=0, base=21, words=(0xF94006A0, 0xF9415800, 0xF9408C00, 0xF9407800, 0x3948C800, 0x7100001F), slot=0, fallback=False):
+        fb = 'fb' if fallback else ('bad' if slot else null_label)
+        def guard(r, to):   # a missing link reads as 0 or a small non-pointer (0xff00 seen on device): anything under 1 MB is no object here
             st.w(0xF1000000 | (1 << 22) | (0x100 << 10) | (r << 5) | 31)   # cmp x{r}, #0x100000
-            st.bcond(3, null_label)                                          # b.lo: not a pointer
-        guard(base)
-        for w in words[:4]:
-            st.w(w); guard(reg)
-        st.w(words[4]); st.w(words[5])   # ldrb side byte; cmp w{reg},#0
+            st.bcond(3, to)                                                  # b.lo: not a pointer
+        def ldrx(rd, rn, off): return 0xF9400000 | ((off // 8) << 10) | (rn << 5) | rd
+        def ldrb(rd, rn, off): return 0x39400000 | (off << 10) | (rn << 5) | rd
+        guard(base, fb)
+        st.w(words[0]); guard(reg, fb)
+        st.w(words[1]); guard(reg, fb)
+        st.w(ldrb(17, reg, 6)); st.w(CMPW(17, 1)); st.bcond(8, fb)   # ldrb w17,[B+6]; cmp w17,#1; b.hi: not a side-carrying kind (the game's own test, main+0x1955c)
+        st.w(words[2]); guard(reg, fb)
+        st.w(words[3]); guard(reg, fb)
+        st.w(words[4])
+        # no counter here: the wrapper's applied bump counts every slot-on execution, so primary-chain
+        # resolutions read as applied - fallback - bad-link in the log
+        st.w(words[5])   # cmp w{reg},#0
+        if fallback:
+            st.b('side_ok')
+            st.label('fb')
+            st.w(ldrx(reg, base, 0x10)); guard(reg, 'bad')          # [x21+0x10]: the damage code's own context object (main+0x38400)
+            st.w(ldrx(reg, reg, 0x118)); guard(reg, 'bad')
+            st.w(ldrx(reg, reg, 0xF0)); guard(reg, 'bad')
+            st.w(ldrb(reg, reg, 0x232))
+            if slot: st.adrp(16, STATE); count(st, CTR_FALLBACK, slot)
+            st.w(0x7100001F | (reg << 5))                            # cmp w{reg},#0
+            st.b('side_ok')
+            st.label('bad')
+            if slot: st.adrp(16, STATE); count(st, CTR_BADLINK, slot)
+            st.b(null_label)
+            st.label('side_ok')
+        elif slot:
+            st.b('side_ok')
+            st.label('bad')
+            st.adrp(16, STATE); count(st, CTR_BADLINK, slot)
+            st.b(null_label)
+            st.label('side_ok')
     def body1(st):   # one-hit kill: on the enemy side the damage value becomes the target's HP field
-        side(st, 'done'); st.bcond(0, 'done')   # player side: no cheat
+        side(st, 'done', slot=1, fallback=True); st.bcond(0, 'done')   # player side: no cheat
         st.w(0xF94012A0); st.w(0xB9402401)     # ldr x0,[x21,#0x20]; ldr w1,[x0,#0x24]
         st.label('done'); st.w(0xF94012A0)     # the hook's own ldr x0,[x21,#0x20]
     cheat(1, 0x38534, 'a01240f9', body1,
           'cheat (launcher switch 1): one-hit kill: the damage value becomes the target\'s HP field ([x21+0x20]+0x24) on the enemy side; a null side-chain link runs the hook\'s own load')
     def body2(st):   # HP does not decrease: zero the damage float on the player's side
-        side(st, 'done'); st.bcond(1, 'done')   # enemy side: no cheat
+        side(st, 'done', slot=2, fallback=True); st.bcond(1, 'done')   # enemy side: no cheat
         st.w(0x1E2703EB)                       # fmov s11, wzr
         st.label('done'); st.w(0x1E380161)     # fcvtzs w1, s11 (the hook's own instruction)
     cheat(2, 0x38530, '6101381e', body2,
@@ -73,14 +116,14 @@ def frame_step(ctx):
     cheat(4, 0x3E2B4, '2018201e', [0xBD401901, 0xBD001D01, 0x1E201820],
           'cheat (launcher switch 4): special gauge full: the gauge ratio getter writes the max ([x8+0x18]) to the current value ([x8+0x1c]) first')
     def body5(st):   # one-hit break: on the enemy side the shield damage becomes the shield max
-        side(st, 'done', reg=20, base=19, words=(0xF9400674, 0xF9415A94, 0xF9408E94, 0xF9407A94, 0x3948CA94, 0x7100029F))
+        side(st, 'done', reg=20, base=19, words=(0xF9400674, 0xF9415A94, 0xF9408E94, 0xF9407A94, 0x3948CA94, 0x7100029F), slot=5)
         st.bcond(0, 'done')                    # player side: no cheat
         st.w(0x1E204008)                       # fmov s8, s0
         st.label('done'); st.w(0x1E283821)     # fsub s1, s1, s8 (the hook's own instruction)
     cheat(5, 0x375A4, '2138281e', body5,
           'cheat (launcher switch 5): one-hit break: on the enemy side the shield damage becomes the shield max (s8 = s0) before fsub; a null side-chain link runs fsub unchanged', save_x20=True)
     def body6(st):   # enemy dizziness does not recover: the decay fsub runs only on the player's side (its cave reads the side through x19)
-        side(st, 'run', base=19, words=(0xF9400660, 0xF9415800, 0xF9408C00, 0xF9407800, 0x3948C800, 0x7100001F)); st.bcond(1, 'done')   # enemy side: skip the decay
+        side(st, 'run', base=19, words=(0xF9400660, 0xF9415800, 0xF9408C00, 0xF9407800, 0x3948C800, 0x7100001F), slot=6); st.bcond(1, 'done')   # enemy side: skip the decay
         st.label('run'); st.w(0x1E213800)      # fsub s0, s0, s1 (the hook's own instruction; also the null-link path)
         st.label('done')
     cheat(6, 0x3A314, '0038211e', body6,

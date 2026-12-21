@@ -823,17 +823,22 @@ void dm_fps_state_apply(void) {
     }
     // The launcher's cheat switches for a build whose patches stub them (WONDER_CHEATS, OPW4_CHEATS): DM_CHEAT_SLOT1..16
     // hold a cheat's name (on) or "!" and its name (off), and a slot the launcher did not set keeps the cheat file's
-    // saved state, which the delivered .enabled file also has on: unset is on. The stubs read +0xc0 + 4*(slot-1)
+    // saved state, which the delivered .enabled file also has on: unset is on. The stubs read +0x120 + 4*(slot-1);
+    // +0xc0 is written as a mirror for stubs built before the move (the wider screen's slots own +0xe0..+0x10f,
+    // which overlapped slots 9-16 at +0xc0: OPW4's 2026-12-22 fix). The firing counters at +0x160/+0x1a0/+0x1e0
+    // (applied / fallback / bad-link, +4*(slot-1)) start at zero; the stubs bump them and hle_nvn.c logs them
     if (g_cheat_stubs) {
         int on = 0, set = 0;
         for (int s = 1; s <= 16; s++) {
             char var[24]; snprintf(var, sizeof var, "DM_CHEAT_SLOT%d", s);
             const char *v = getenv(var);
             uint32_t f = !v || !*v || v[0] != '!';
+            memcpy(dm_fps_state + 0x120 + 4 * (s - 1), &f, 4);
             memcpy(dm_fps_state + 0xc0 + 4 * (s - 1), &f, 4);
             if (v && *v) { set++; on += f; }
         }
-        LOG("%s: cheats: build-time stubs take the launcher switches (state +0xc0): %d of %d on", g_fps_mod, on, set);
+        memset(dm_fps_state + 0x160, 0, 0xc0);
+        LOG("%s: cheats: build-time stubs take the launcher switches (state +0x120): %d of %d on", g_fps_mod, on, set);
     }
     char cap[32]; snprintf(cap, sizeof cap, ", capped at %d fps", t);
     LOG("%s: frame step %s%s (%s)", g_fps_mod, !t ? "as the game sets it" : g_fstep_t120 ? "in ticks of 1/120 s decided by the host" : "in whole vsyncs decided by the host", t ? cap : "", e ? "DM_FPS_TARGET" : "game profile fps_target");
