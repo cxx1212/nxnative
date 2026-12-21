@@ -12471,6 +12471,7 @@ static void wide_scale_region(NVNcopyRegion *r, double k) {
     long x0 = llround((double)r->xoffset * k), x1 = llround((double)(r->xoffset + r->width) * k);
     r->xoffset = (int)x0; r->width = (int)(x1 - x0);
 }
+static const uint8_t *g_exec_cur; static const uint8_t *g_ret[16]; static int g_ret_n;   // replay position (defined with the lookaheads below): the current draw's op and the call return stack, recorded here for sd_dead_scan
 static void sd_load_elide(MTL4RenderPassDescriptor *pd);
 static void *rp_begin_ex_(int clear_only) {
     if (g_enc) return (__bridge void *)g_enc;
