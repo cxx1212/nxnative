@@ -1,7 +1,7 @@
 # River City: Rival Showdown (0100C0401921A000): the rewriter's patches of this game's own builds. dm/tools/patch_nso.py loads every profile's patches.py and applies those of a module's NSO build ID;
 # CUTS, OBS and FRAME_STEP as described there ("Registered patches"). Patches of Nintendo SDK module builds are in dm/tools/sdk_patches.py
 import struct
-from nso_asm import B, Stub, LDRW, MOVZW, MOVKW, STP_PRE, LDP_POST
+from nso_asm import B, BL, Stub, LDRW, LDRX, MOVW, MOVX, MOVZW, MOVKW, STP_PRE, LDP_POST
 
 # 1.0.3 (v196608): the launcher's fourteen cheats as build-time stubs. The cheats are the published Atmosphere cheat file
 # for this build (build ID BA3120C94C4B386E, which is this main's build ID): code-cave bodies called from hooks in main,
@@ -14,7 +14,10 @@ from nso_asm import B, Stub, LDRW, MOVZW, MOVKW, STP_PRE, LDP_POST
 # bytes differ gets no cheat stub at all (the patch aborts rather than writing over unknown code). The cheat VM leaves
 # a stubbed cheat to its stub (hle_cheats.c, the RCRS_CHEATS fixup). The multiplier families (exp, speed, damage)
 # share one site each: their stubs read the family's slots highest first, so the highest switch on wins; the
-# one-hit kill shares the damage site and wins over every damage tier. The money body writes w20, which the hook's
+# one-hit kill shares the damage site and wins over every damage tier. The damage family alone does not run its
+# cave body at the cave's site: the cave scales CActorParameter::SetDamage's subtraction for every victim, which
+# killed the player with his own one-hit kill, so its stub hooks the ActorControl::SetDamage call instead and
+# scales the damage argument only for non-player victims (damage_call below). The money body writes w20, which the hook's
 # function may still use, so its stub saves and restores x20 around the body. The game steps natively at 60 Hz
 # (README.md), so there is no frame-step selection here; FRAME_STEP carries the cheat stubs alone.
 def frame_step(ctx):
@@ -48,6 +51,37 @@ def frame_step(ctx):
         st.items.append(('b', 'out')); st.label('out')
         start = st.emit_all(); emit(B(here(), site + 4))
         fs_put(site, [B(site, start)], why)
+    def damage_call():
+        # The damage tiers hook ActorControl::SetDamage's call to CActorParameter::SetDamage (0x17b86c0), not the
+        # subtract inside it: the published cave bodies scale the subtraction for every victim, so the player died
+        # to his own one-hit kill. At the call, x19 is the ActorControl, [x19,#0x2e8] its CActorParameter and the
+        # damage is at [x29,#0x1c]. The stub asks the game's own ActorControl::get_IsPlayer (0x17af030, a tail
+        # call to CObjectControl::IsFlag(62)): a player victim takes the unscaled damage (0 while switch 1, HP
+        # does not decrease, is on, so the death check after the call cannot fire); any other victim takes the
+        # tier's damage (one-hit kill passes get_HP's clamped HP). CActorParameter::SetDamage's only other
+        # caller is a scripted enemy-death sync that already passes max HP, so it needs no scaling.
+        site = 0x17B86C0
+        orig_word(site, '64ca0d94')
+        def slot_off(slot): return 0xC0 + 4 * (slot - 1)
+        def lslw(d, n, shift): return 0x53000000 | (((32 - shift) & 31) << 16) | (((31 - shift) & 31) << 10) | (n << 5) | d
+        st = Stub(ctx)
+        def bl(target): st.w(BL(here() + 4 * len(st.items), target))
+        st.w(PUSH1617); st.adrp(16, STATE)
+        for slot in (14, 13, 12, 11):
+            st.w(LDRW(17, 16, slot_off(slot))); st.cbz(17, f'none{slot}'); st.b('test'); st.label(f'none{slot}')
+        st.w(POP1617); st.b('call')
+        st.label('test'); st.w(POP1617); st.w(MOVX(0, 19)); bl(0x17AF030); st.cbz(0, 'enemy')
+        st.w(LDRW(1, 29, 0x1C)); st.adrp(16, STATE); st.w(LDRW(16, 16, slot_off(1))); st.cbz(16, 'call'); st.w(MOVW(1, 31)); st.b('call')
+        st.label('enemy'); st.w(LDRW(1, 29, 0x1C)); st.adrp(16, STATE)
+        st.w(LDRW(17, 16, slot_off(14))); st.cbz(17, 't13')
+        st.w(LDRX(0, 19, 0x2E8 // 8)); st.w(MOVX(1, 31)); bl(0x1B28F60); st.w(MOVW(1, 0)); st.b('call')
+        st.label('t13'); st.w(LDRW(17, 16, slot_off(13))); st.cbz(17, 't12'); st.w(lslw(1, 1, 3)); st.b('call')
+        st.label('t12'); st.w(LDRW(17, 16, slot_off(12))); st.cbz(17, 't11'); st.w(lslw(1, 1, 2)); st.b('call')
+        st.label('t11'); st.w(lslw(1, 1, 1))
+        st.label('call'); st.w(LDRX(0, 19, 0x2E8 // 8)); st.w(MOVX(2, 31)); bl(0x1B2B050)
+        st.items.append(('b', 'out')); st.label('out')
+        start = st.emit_all(); emit(B(here(), site + 4))
+        fs_put(site, [B(site, start)], 'cheats (launcher switches 11/12/13/14): damage x2 / x4 / x8 and one-hit kill, scaled only when the victim is not a player (ActorControl::get_IsPlayer); a player victim takes the unscaled damage, or 0 while switch 1 is on')
     # The HP/SP setters load the current value ([x0,#0x4c] / [x0,#0x50]), clamp it through 0x215d6f0 against
     # [x8,#0x20]+[x19,#0xd4] (the max), and store it back; the cave first writes the max field over the current one
     cheat(1, 0x1B28F7C, '004c40b9', [0xA9376BF9, 0xB940D419, 0xB9004C19, 0xB9404C00, 0xA9776BF9],
@@ -66,9 +100,7 @@ def frame_step(ctx):
     # the constant 1.0 / 2.0 / 3.0 over that factor (fmov immediate) and reloads it
     tier(0x17B62E4, '699240bd', [(10, [0x1E211009, 0xBD009269, 0xBD409269]), (9, [0x1E201009, 0xBD009269, 0xBD409269]), (8, [0x1E2E1009, 0xBD009269, 0xBD409269])],
          'cheats (launcher switches 8/9/10): speed up 1/2/3: the stored speed factor ([x19,#0x90]) becomes 1.0 / 2.0 / 3.0')
-    # The damage site subtracts the damage (w20) from the clamped HP (w0) before the second clamp (0x215cff0)
-    tier(0x1B2B090, '0000144b', [(14, [0x4B000000]), (13, [0x4B140C00]), (12, [0x4B140800]), (11, [0x4B140400])],
-         'cheats (launcher switches 11/12/13/14): damage x2 / x4 / x8 and one-hit kill: the damage is subtracted shifted left 1 / 2 / 3, or the HP is subtracted from itself')
+    damage_call()
     ctx.capabilities.add('RCRS_CHEATS')
 
 FRAME_STEP = {'ba3120c94c4b386eb074dd6870397ea2': frame_step}
@@ -78,5 +110,5 @@ FRAME_STEP = {'ba3120c94c4b386eb074dd6870397ea2': frame_step}
 BINDING = [
     {'what': 'the fourteen launcher cheat stubs (the published 1.0.3 cheat file\'s cave bodies at their hook sites, the multiplier families tiered by slot priority)', 'now': 'build', 'goal': 'build', 'purpose': 'runtime',
      'why': "the cheat file is written for this build (its build ID is this main's), and its hooks are fixed addresses in it; the stubs assert the original bytes, so no other build can take them",
-     'checked': '1.0.3 main: every hook\'s original instruction, cave body and surrounding register use read by disassembly (the HP/SP setters and their clamp call, the exp add, the speed factor load and the cave\'s 1.0/2.0/3.0 constants, the damage subtract and its second clamp); the money hook\'s w20 saved around the body; the rewritten main\'s eight stubs disassembled and matched to the cave bodies'},
+     'checked': '1.0.3 main: every hook\'s original instruction, cave body and surrounding register use read by disassembly (the HP/SP setters and their clamp call, the exp add, the speed factor load and the cave\'s 1.0/2.0/3.0 constants, the damage subtract and its second clamp); the money hook\'s w20 saved around the body; the rewritten main\'s eight stubs disassembled and matched to the cave bodies. The damage stub\'s player test is the game\'s own ActorControl::get_IsPlayer (metadata method 44722 at 0x17af030, a tail call to CObjectControl::IsFlag(62) over the m_Flags bit array at ActorControl+0xa0, field offsets from the metadata registration); CActorParameter::SetDamage has exactly two callers in the text (ActorControl::SetDamage and a scripted enemy-death sync), and the stub hooks the first'},
 ]

@@ -837,17 +837,17 @@ High-fanout (4+ functions) or multi-variant (3+ variants) exact-fingerprint patc
 
 [River City: Rival Showdown](../../dm/games/0100C0401921A000/README.md), `0100C0401921A000`, [patches.py](../../dm/games/0100C0401921A000/patches.py).
 
-- **`build`**, runtime, at goal, checked: 1.0.3 main: every hook's original instruction, cave body and surrounding register use read by disassembly (the HP/SP setters and their clamp call, the exp add, the speed factor load and the cave's 1.0/2.0/3.0 constants, the damage subtract and its second clamp); the money hook's w20 saved around the body; the rewritten main's eight stubs disassembled and matched to the cave bodies: the fourteen launcher cheat stubs (the published 1.0.3 cheat file's cave bodies at their hook sites, the multiplier families tiered by slot priority). The cheat file is written for this build (its build ID is this main's), and its hooks are fixed addresses in it; the stubs assert the original bytes, so no other build can take them
+- **`build`**, runtime, at goal, checked: 1.0.3 main: every hook's original instruction, cave body and surrounding register use read by disassembly (the HP/SP setters and their clamp call, the exp add, the speed factor load and the cave's 1.0/2.0/3.0 constants, the damage subtract and its second clamp); the money hook's w20 saved around the body; the rewritten main's eight stubs disassembled and matched to the cave bodies. The damage stub's player test is the game's own ActorControl::get_IsPlayer (metadata method 44722 at 0x17af030, a tail call to CObjectControl::IsFlag(62) over the m_Flags bit array at ActorControl+0xa0, field offsets from the metadata registration); CActorParameter::SetDamage has exactly two callers in the text (ActorControl::SetDamage and a scripted enemy-death sync), and the stub hooks the first: the fourteen launcher cheat stubs (the published 1.0.3 cheat file's cave bodies at their hook sites, the multiplier families tiered by slot priority). The cheat file is written for this build (its build ID is this main's), and its hooks are fixed addresses in it; the stubs assert the original bytes, so no other build can take them
 
-- **1.0.3 `main`** `ba3120c9…` ([patches.py:74](../../dm/games/0100C0401921A000/patches.py#L74))
+- **1.0.3 `main`** `ba3120c9…` ([patches.py:106](../../dm/games/0100C0401921A000/patches.py#L106))
   - frame step `+0x176b760`: cheats (launcher switches 6/7): exp x8 / x16: the gained exp (w20) is added shifted left 2 / 4
   - frame step `+0x17b62e4`: cheats (launcher switches 8/9/10): speed up 1/2/3: the stored speed factor ([x19,#0x90]) becomes 1.0 / 2.0 / 3.0
+  - frame step `+0x17b86c0`: cheats (launcher switches 11/12/13/14): damage x2 / x4 / x8 and one-hit kill, scaled only when the victim is not a player (ActorControl::get_IsPlayer); a player victim takes the unscaled damage, or 0 while switch 1 is on
   - frame step `+0x19da7d4`: cheat (launcher switch 4): money max on use: the money field ([x19,#0xb0]) becomes 9999999 where the game stores the spent amount
   - frame step `+0x19ddcc4`: cheat (launcher switch 5): items do not decrease: the use subtracts 0 from the count ([x22,#0x14])
   - frame step `+0x1af398c`: cheat (launcher switch 3): level points do not decrease: the spend subtracts 0 instead of 1
   - frame step `+0x1b28f7c`: cheat (launcher switch 1): HP does not decrease: the current HP ([x0,#0x4c]) is set to the max ([x0,#0xd4]) before the setter reads it
   - frame step `+0x1b29350`: cheat (launcher switch 2): SP does not decrease: the current SP ([x0,#0x50]) is set to the max ([x0,#0xd8]) before the setter reads it
-  - frame step `+0x1b2b090`: cheats (launcher switches 11/12/13/14): damage x2 / x4 / x8 and one-hit kill: the damage is subtracted shifted left 1 / 2 / 3, or the HP is subtracted from itself
   - launcher capabilities: RCRS_CHEATS
 
 ### ROMANCE OF THE THREE KINGDOMS 8 REMAKE
