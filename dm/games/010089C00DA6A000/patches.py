@@ -44,14 +44,17 @@ def frame_step(ctx):
         start = st.emit_all(); emit(B(here(), site + 4))
         fs_put(site, [B(site, start)], why)
     # The side flag the battle cheats read: [x21+8] -> +0x2b0 -> +0x118 -> +0xf0 -> byte +0x232 (0 = the player's side).
-    # Every link is null-checked: the chain's sub-objects are absent for some battle entities (the published cave walks
-    # it unchecked and the game faults at the +0xf0 load when a link is null, seen on device 2026-12-21 with switches
-    # 1/2/5/6 on). A null link branches to the body's own no-cheat path, so the game's instruction runs as if the
+    # Every link is pointer-checked: the chain's sub-objects are absent for some battle entities (the published cave walks
+    # it unchecked and the game faults at the +0xf0 load when a link is null or a small non-pointer, seen on device
+    # 2026-12-21 with switches 1/2/5/6 on). A bad link branches to the body's own no-cheat path, so the game's instruction runs as if the
     # switch were off. The side test itself (ldrb + cmp) is the cave's, unchanged.
     def side(st, null_label, reg=0, base=21, words=(0xF94006A0, 0xF9415800, 0xF9408C00, 0xF9407800, 0x3948C800, 0x7100001F)):
-        st.cbzx(base, null_label)
+        def guard(r):   # a missing link reads as 0 or a small non-pointer (0xff00 seen on device): anything under 1 MB is no object here
+            st.w(0xF1000000 | (1 << 22) | (0x100 << 10) | (r << 5) | 31)   # cmp x{r}, #0x100000
+            st.bcond(3, null_label)                                          # b.lo: not a pointer
+        guard(base)
         for w in words[:4]:
-            st.w(w); st.cbzx(reg, null_label)
+            st.w(w); guard(reg)
         st.w(words[4]); st.w(words[5])   # ldrb side byte; cmp w{reg},#0
     def body1(st):   # one-hit kill: on the enemy side the damage value becomes the target's HP field
         side(st, 'done'); st.bcond(0, 'done')   # player side: no cheat
