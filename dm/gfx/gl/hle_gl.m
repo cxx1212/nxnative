@@ -512,7 +512,7 @@ static const samp_p SAMP_P0 = {.minf = GL_NEAREST_MIPMAP_LINEAR, .magf = GL_LINE
 // A texture: target, format, levels given so far (pend[face][level], until the Metal texture is made), its sampling parameters. d: depth (3D) or layers (2D array);
 // slevels: the level count glTexStorage gave (LÖVE allocates every level up front); swz: GL_TEXTURE_SWIZZLE_R..A (LÖVE's LA8 is RG8 read as R, R, R, G in a core profile)
 #define MAXLV 16
-typedef struct { void *data; size_t pitch, size; uint32_t w, h; } level_t;
+typedef struct { void *data; size_t pitch, size; uint32_t w, h, d; } level_t;
 typedef struct {
     GLenum target; int made, fmt, levels, slevels; uint32_t w, h, d; uint64_t use, gen;
     level_t pend[6][MAXLV]; int defined;   // defined: bit per level whose face(s) were given
@@ -577,7 +577,7 @@ typedef struct {
 typedef struct { pkey_t k; void *pso; } pent_t;   // pso: a retained id<MTLRenderPipelineState>, NULL = failed
 // amap: the game's attribute index of each Metal vertex input (glBindAttribLocation before the link, else the input's own number, which glGetAttribLocation returns);
 // LÖVE binds VertexPosition, VertexTexCoord, VertexColor and ConstantColor to 0–3 in every program
-typedef struct { char name[48]; int index; } abind_t;
+typedef struct { char *name; int index; } abind_t;
 // A linked uniform block: argument slot per stage (−1 if absent), size and the GL binding point (declared in GLSL or set by glUniformBlockBinding).
 typedef struct { char name[48]; int slot[2]; uint32_t size; int binding; } pblk_t;
 // A member of a named block, as GL lists it after the default uniforms (glGetActiveUniform, glGetActiveUniformsiv): its block index in blk, offset and reflected layout
@@ -589,7 +589,7 @@ typedef struct {
     int nu; puni_t *u; uint8_t *ub[2]; uint64_t ub_gen[2]; uint32_t serial;
     __strong id<MTLArgumentEncoder> ae[2]; __strong id<MTLBuffer> ub_buf[2]; size_t ub_off[2]; uint64_t ub_serial[2], ub_written_gen[2];
     pent_t *pc; int npc, cappc;
-    abind_t bind[16]; int nbind; int8_t amap[16];
+    abind_t *bind; int nbind, capbind; int8_t amap[16];
     pblk_t *blk; int nblk;
     pbm_t *bm; int nbm;
 } prog_t;
@@ -1066,10 +1066,19 @@ static int tex_make(tex_t *t, int rt) {
     if (t->made) return t->tex != nil;
     if (t->fmt < 0 || !t->w || !t->h) return 0;
     int faces = tex_faces(t), lv = 0, vol = t->target == GL_TEXTURE_3D, arr = t->target == GL_TEXTURE_2D_ARRAY;
-    if (arr && !t->d) return 0;
+    if ((arr || vol) && !t->d) return 0;
     uint32_t full = 1; for (uint32_t m = umax(umax(t->w, t->h), vol ? t->d : 1); m > 1; m >>= 1) full++;
     if (t->slevels) lv = (int)umin(umin((uint32_t)t->slevels, full), MAXLV);
-    else { while (lv < MAXLV && lv < (int)full && (t->defined >> lv & 1)) lv++; if (!lv) lv = 1; }
+    else {
+        while (lv < MAXLV && lv < (int)full && (t->defined >> lv & 1)) {
+            level_t *p = &t->pend[0][lv];
+            uint32_t lw = umax(1, t->w >> lv), lh = umax(1, (faces == 6 ? t->w : t->h) >> lv);
+            uint32_t ld = arr ? t->d : vol ? umax(1, t->d >> lv) : 1;
+            if (p->w != lw || p->h != lh || (p->d && p->d != ld)) break;
+            lv++;
+        }
+        if (!lv) lv = 1;
+    }
     const fmt_t *m = &g_fmt[t->fmt];
     @autoreleasepool {
         MTLTextureDescriptor *td = [MTLTextureDescriptor new];
@@ -1095,8 +1104,10 @@ static int tex_make(tex_t *t, int rt) {
             level_t *p = &t->pend[f][l];
             if (p->data) {
                 size_t layer = p->pitch * fmt_rows(t->fmt, p->h);
-                for (uint32_t k = 0; k < (arr ? t->d : 1); k++)
-                    tex_write(t, arr ? k : f, l, 0, 0, 0, p->w, p->h, (uint8_t *)p->data + k * layer, p->pitch);
+                uint32_t slices = arr ? t->d : vol ? umax(1, t->d >> l) : 1;
+                if (p->d && p->d < slices) slices = p->d;
+                for (uint32_t k = 0; k < slices; k++)
+                    tex_write(t, arr ? (int)k : f, l, 0, 0, vol ? k : 0, p->w, p->h, (uint8_t *)p->data + k * layer, p->pitch);
             }
         }
     }
@@ -1135,25 +1146,25 @@ static void tex_write(tex_t *t, int face, int lv, uint32_t x, uint32_t y, uint32
 }
 static int tex_image_cube_face(GLenum target) { return target >= GL_TEXTURE_CUBE_MAP_POSITIVE_X && target <= GL_TEXTURE_CUBE_MAP_NEGATIVE_Z; }
 static tex_t *tex_image_bound(GLenum target) {
-    return target == GL_TEXTURE_2D || target == GL_TEXTURE_2D_ARRAY || tex_image_cube_face(target) ? bound_tex(target) : NULL;
+    return target == GL_TEXTURE_2D || target == GL_TEXTURE_2D_ARRAY || target == GL_TEXTURE_3D || tex_image_cube_face(target) ? bound_tex(target) : NULL;
 }
-// glTexImage2D / glCompressedTexImage2D: the level's bytes, converted
+// glTexImage2D / glTexImage3D / glCompressedTexImage2D / glCompressedTexImage3D: the level's bytes, converted
 static void tex_image(tex_t *t, GLenum target, GLint level, GLint ifmt, int f, uint32_t w, uint32_t h, uint32_t depth, void *conv, size_t pitch) {
     int face = tex_image_cube_face(target) ? (int)(target - GL_TEXTURE_CUBE_MAP_POSITIVE_X) : 0;
-    if (!t || level < 0 || level >= MAXLV) { RED1("glTexImage2D target %#x level %d with no texture bound", target, level); free(conv); return; }
-    uint32_t w0 = level ? w << level : w, h0 = level ? h << level : h;
+    if (!t || level < 0 || level >= MAXLV) { RED1("glTexImage target %#x level %d with no texture bound", target, level); free(conv); return; }
+    uint32_t w0 = level ? w << level : w, h0 = level ? h << level : h, d0 = target == GL_TEXTURE_3D && level ? depth << level : depth;
     if (level == 0 && (t->fmt != f || t->w != w || t->h != h || t->d != depth) && (t->made || t->defined)) tex_drop(t);   // level 0 respecified: a new texture
-    if (!t->made && !t->defined) { t->fmt = f; t->w = level ? umax(w0, 1) : w; t->h = level ? umax(h0, 1) : h; t->d = depth; }
+    if (!t->made && !t->defined) { t->fmt = f; t->w = level ? umax(w0, 1) : w; t->h = level ? umax(h0, 1) : h; t->d = target == GL_TEXTURE_3D && level ? umax(d0, 1) : depth; }
     if (t->fmt != f) { RED1("texture level %d in format %s, its level 0 in %s", level, g_fmt[f].name, g_fmt[t->fmt].name); free(conv); return; }
     if (!level) t->ifmt = ifmt;
     if (t->made && level < t->levels && t->tex) {
         if (conv) for (uint32_t k = 0; k < depth; k++)
-            tex_write(t, target == GL_TEXTURE_2D_ARRAY ? k : face, level, 0, 0, 0, w, h, (uint8_t *)conv + k * pitch * fmt_rows(f, h), pitch);
+            tex_write(t, target == GL_TEXTURE_2D_ARRAY ? (int)k : face, level, 0, 0, target == GL_TEXTURE_3D ? k : 0, w, h, (uint8_t *)conv + k * pitch * fmt_rows(f, h), pitch);
         free(conv); return;
     }
     if (t->made) { RED1("texture level %d given after the texture was made with %d levels: ignored", level, t->levels); free(conv); return; }
     level_t *l = &t->pend[face][level]; lv_free(l);
-    *l = (level_t){conv, pitch, pitch * fmt_rows(f, h) * depth, w, h};
+    *l = (level_t){conv, pitch, pitch * fmt_rows(f, h) * depth, w, h, depth};
     int faces = t->target == GL_TEXTURE_CUBE_MAP ? 6 : 1, all = 1;
     for (int k = 0; k < faces; k++) all &= faces == 1 || t->pend[k][level].data != NULL || (level == 0 && !conv);
     if (all) t->defined |= 1 << level;
@@ -2513,12 +2524,14 @@ static int buf_usage_valid(GLenum usage) {
 static void buf_data(buf_t *b, GLsizeiptr size, const void *data, GLenum usage, const char *fn) {
     if (size < 0) { gl_error_at(GL_INVALID_VALUE, fn); return; }
     if (b->immutable) { gl_error_at(GL_INVALID_OPERATION, fn); return; }
-    b->usage = usage;
-    if (size == 0) { b->mb = nil; b->size = 0; b->use = 0; b->write_use = 0; return; }
+    if (size == 0) { b->mb = nil; b->size = 0; b->use = 0; b->write_use = 0; b->usage = usage; b->mapped = 0; b->map_ptr = NULL; return; }
     @autoreleasepool {
-        if (!b->mb || b->mb.length < (NSUInteger)size || b->use > atomic_load(&g_done) || b->mb.length > (NSUInteger)size * 2 + 4096)
-            b->mb = [g_dev newBufferWithLength:(size + 15) & ~(GLsizeiptr)15 options:MTLResourceStorageModeShared];
-        b->size = size; b->use = 0; b->write_use = 0;
+        if (!b->mb || b->mb.length < (NSUInteger)size || b->use > atomic_load(&g_done) || b->mb.length > (NSUInteger)size * 2 + 4096) {
+            id<MTLBuffer> nb = [g_dev newBufferWithLength:((NSUInteger)size + 15) & ~(NSUInteger)15 options:MTLResourceStorageModeShared];
+            if (!nb) { gl_error_at(GL_OUT_OF_MEMORY, fn); return; }
+            b->mb = nb;
+        }
+        b->size = size; b->use = 0; b->write_use = 0; b->usage = usage; b->mapped = 0; b->map_ptr = NULL;
         if (data) memcpy(b->mb.contents, data, size); else memset(b->mb.contents, 0, size);
     }
 }
@@ -2537,13 +2550,18 @@ GLB(glNamedBufferData, void, GLuint name, GLsizeiptr size, const void *data, GLe
 static void buf_storage(buf_t *b, GLsizeiptr size, const void *data, GLbitfield flags, const char *fn) {
     if (size <= 0) { gl_error_at(GL_INVALID_VALUE, fn); return; }
     if (b->immutable) { gl_error_at(GL_INVALID_OPERATION, fn); return; }
-    @autoreleasepool { b->mb = [g_dev newBufferWithLength:(size + 15) & ~(GLsizeiptr)15 options:MTLResourceStorageModeShared]; }
-    b->size = size; b->use = 0; b->immutable = 1; b->dynamic_storage = (flags & GL_DYNAMIC_STORAGE_BIT) != 0;
+    @autoreleasepool {
+        id<MTLBuffer> nb = [g_dev newBufferWithLength:((NSUInteger)size + 15) & ~(NSUInteger)15 options:MTLResourceStorageModeShared];
+        if (!nb) { gl_error_at(GL_OUT_OF_MEMORY, fn); return; }
+        b->mb = nb;
+    }
+    b->size = size; b->use = 0; b->write_use = 0; b->mapped = 0; b->map_ptr = NULL;
+    b->immutable = 1; b->dynamic_storage = (flags & GL_DYNAMIC_STORAGE_BIT) != 0;
     if (data) memcpy(b->mb.contents, data, size);
 }
 GLB(glBufferStorage, void, GLenum target, GLsizeiptr size, const void *data, GLbitfield flags) {
     buf_t *b = bound_buf(target);
-    if (!b || size <= 0) { RED1("glBufferStorage(%#x, %ld) with no buffer bound", target, (long)size); return; }
+    if (!b) { RED1("glBufferStorage(%#x, %ld) with no buffer bound", target, (long)size); return; }
     buf_storage(b, size, data, flags, __func__);
 }
 GLB(glNamedBufferStorage, void, GLuint name, GLsizeiptr size, const void *data, GLbitfield flags) {
@@ -3355,23 +3373,60 @@ GLB(glClearTexImage, void, GLuint name, GLint level, GLenum format, GLenum type,
 }
 GL(glTexStorage2D, void, GLenum target, GLsizei levels, GLenum ifmt, GLsizei w, GLsizei h) { tex_storage(target, levels, ifmt, w, h, 1); }
 GL(glTexStorage3D, void, GLenum target, GLsizei levels, GLenum ifmt, GLsizei w, GLsizei h, GLsizei d) { tex_storage(target, levels, ifmt, w, h, d); }
-// 3D and array textures (LÖVE makes a 1x1x1 one of each at start for its default textures): data through glTexSubImage3D, a layer (or a 3D slice) at a time.
-// glTexSubImage3D's last three arguments are on the stack: 64-bit here, so the Apple and AAPCS64 stack layouts agree
-typedef struct { GLenum target; GLint level, x, y, z; GLsizei w, h, d; GLenum format, type; const void *pixels; } tex3d_args;
+// 3D and 2D-array textures: level-by-level specification via glTexImage3D (matching glTexImage2D / glCompressedTexImage3D, so mipmapped uncompressed arrays and volumes
+// keep every level before the Metal texture is made on first use; Tomb Raider VI: The Angel of Darkness defines mipmapped 2D arrays this way) and partial uploads via glTexSubImage3D.
+// Their trailing arguments are on the stack: 64-bit here, so the Apple and AAPCS64 stack layouts agree.
+typedef struct { GLenum target; GLint level, ifmt, x, y, z; GLsizei w, h, d; GLenum format, type; const void *pixels; int sub; } tex3d_args;
 static void tex3d_impl(const tex3d_args *a) __attribute__((used));
 BIGSTUB(tex3d_impl);
 static void tex3d_impl(const tex3d_args *a) {
     @autoreleasepool {
+        if (!a->sub) {
+            if (a->target != GL_TEXTURE_3D && a->target != GL_TEXTURE_2D_ARRAY) { gl_error(GL_INVALID_ENUM); return; }
+            tex_t *t = bound_tex(a->target);
+            if (!t || t->slevels) { gl_error(GL_INVALID_OPERATION); return; }
+            int cv, f = fmt_pick(a->ifmt, a->format, a->type, &cv);
+            if (f < 0) { RED1("glTexImage3D internal format %#x (format %#x, type %#x) not mapped", a->ifmt, a->format, a->type); return; }
+            if (g_fmt[f].kind == K_BLOCK) { gl_error(GL_INVALID_OPERATION); return; }
+            const void *src = a->pixels;
+            if (cv != CV_NONE && (a->pixels || S.unpack_buf.obj)) {
+                size_t need = unpack_layout(a->w, a->h * a->d, a->format, a->type, f, cv, NULL, NULL, NULL);
+                if (!unpack_resolve(a->pixels, need, &src)) return;
+            }
+            if (cv == CV_NONE && (src || S.unpack_buf.obj)) RED1("texture data of format %#x type %#x into %s not converted (zeros)", a->format, a->type, g_fmt[f].name);
+            size_t pitch = fmt_pitch(f, a->w);
+            void *conv = NULL;
+            if (src && a->w > 0 && a->h > 0 && a->d > 0)
+                conv = pixels_convert(cv == CV_NONE ? NULL : src, a->w, a->h * a->d, a->format, a->type, f, cv, &pitch);
+            tex_image(t, a->target, a->level, a->ifmt, f, (uint32_t)a->w, (uint32_t)a->h, (uint32_t)a->d, conv, pitch);
+            return;
+        }
         tex_t *t = bound_tex(a->target);
-        if (!t || t->fmt < 0 || a->w <= 0 || a->h <= 0 || a->d <= 0) return;
+        if (!t || t->fmt < 0 || a->level < 0 || a->level >= MAXLV || a->x < 0 || a->y < 0 || a->z < 0 || a->w <= 0 || a->h <= 0 || a->d <= 0) return;
         int f = t->fmt, cv = sub_cv(f, a->format, a->type);
         const void *src = a->pixels;
         size_t need = unpack_layout(a->w, a->h * a->d, a->format, a->type, f, cv, NULL, NULL, NULL);
         if (!unpack_resolve(a->pixels, need, &src) || !src) return;
-        if (!t->made) tex_make(t, 0);
-        if (!t->tex || a->level >= t->levels) return;
         size_t pitch; void *conv = pixels_convert(src, a->w, a->h * a->d, a->format, a->type, f, cv, &pitch);   // the layers one after the other
         size_t layer = pitch * fmt_rows(f, a->h);
+        // Before the Metal texture is made, patch the pending level in place so levels defined afterwards (allocate + fill level 0, then level 1, ...) are kept
+        if (!t->made && !t->slevels) {
+            level_t *l = &t->pend[0][a->level];
+            uint32_t lw = umax(1, t->w >> a->level), lh = umax(1, t->h >> a->level);
+            uint32_t ld = t->target == GL_TEXTURE_3D ? umax(1, t->d >> a->level) : t->d;
+            if (l->w == lw && l->h == lh && l->d == ld && g_fmt[f].kind != K_BLOCK &&
+                (uint64_t)a->x + (uint64_t)a->w <= lw && (uint64_t)a->y + (uint64_t)a->h <= lh && (uint64_t)a->z + (uint64_t)a->d <= ld) {
+                if (!l->data) l->data = zalloc(l->size);
+                size_t ll = l->pitch * fmt_rows(f, lh), off = (size_t)a->y * l->pitch + (size_t)a->x * g_fmt[f].bytes;
+                size_t row_bytes = (size_t)a->w * g_fmt[f].bytes;
+                for (GLsizei k = 0; k < a->d; k++) for (GLsizei r = 0; r < a->h; r++)
+                    memcpy((uint8_t *)l->data + (size_t)(a->z + k) * ll + off + (size_t)r * l->pitch,
+                           (const uint8_t *)conv + (size_t)k * layer + (size_t)r * pitch, row_bytes);
+                free(conv); return;
+            }
+        }
+        if (!t->made) tex_make(t, 0);
+        if (!t->tex || a->level >= t->levels) { free(conv); return; }
         for (GLsizei k = 0; k < a->d; k++) {
             if (t->target == GL_TEXTURE_3D) tex_write(t, 0, a->level, a->x, a->y, a->z + k, a->w, a->h, (uint8_t *)conv + k * layer, pitch);
             else tex_write(t, a->z + k, a->level, a->x, a->y, 0, a->w, a->h, (uint8_t *)conv + k * layer, pitch);
@@ -3380,13 +3435,12 @@ static void tex3d_impl(const tex3d_args *a) {
     }
 }
 GL_SPLIT_STACK(glTexSubImage3D, void, 24, GLenum target, GLint level, GLint x, GLint y, GLint z, GLsizei w, GLsizei h, GLsizei d, uint64_t format, uint64_t type, const void *pixels) {
-    tex3d_args a = {target, level, x, y, z, w, h, d, (GLenum)format, (GLenum)type, pixels}; ((void (*)(const tex3d_args *))(const void *)tex3d_impl_bs)(&a);
+    tex3d_args a = {target, level, 0, x, y, z, w, h, d, (GLenum)format, (GLenum)type, pixels, 1}; ((void (*)(const tex3d_args *))(const void *)tex3d_impl_bs)(&a);
 }
 GL_SPLIT_STACK(glTexImage3D, void, 16, GLenum target, GLint level, GLint ifmt, GLsizei w, GLsizei h, GLsizei d, GLint border, GLenum format, uint64_t type, const void *pixels) {
-    (void)border;
-    if (level) { RED1("glTexImage3D of level %d not implemented", level); return; }
-    tex_storage(target, 1, (GLenum)ifmt, w, h, d);
-    if (pixels) h_glTexSubImage3D(target, 0, 0, 0, 0, w, h, d, format, type, pixels);
+    if (level < 0 || level >= MAXLV || border || w < 0 || h < 0 || d < 0 ||
+        (uint32_t)w > (16384u >> level) || (uint32_t)h > (16384u >> level) || d > 2048) { gl_error(GL_INVALID_VALUE); return; }
+    tex3d_args a = {target, level, ifmt, 0, 0, 0, w, h, d, format, (GLenum)type, pixels, 0}; ((void (*)(const tex3d_args *))(const void *)tex3d_impl_bs)(&a);
 }
 // glCompressedTexImage3D / glCompressedTexSubImage3D into 2D arrays, and glCompressedTexSubImage2D into a 2D texture or a cube face (its image calls go through teximg_impl):
 // each layer has its own rounded block rows, even when a mip is smaller than one block. Their last argument(s) are on the stack (64-bit here, as glTexSubImage3D's), so they pack
@@ -4476,8 +4530,18 @@ GL(glBindAttribLocation, void, GLuint pr, GLuint index, const GLchar *name) {   
     if (index >= 16) { gl_error(GL_INVALID_VALUE); return; }   // GL_MAX_VERTEX_ATTRIBS
     prog_t *p = prog_of(pr); if (!name) return;
     int j = 0; while (j < p->nbind && strcmp(p->bind[j].name, name)) j++;
-    if (j == 16) { RED1("more than 16 attribute bindings in a program"); return; }
-    if (j == p->nbind) { strlcpy(p->bind[j].name, name, sizeof p->bind[j].name); p->nbind++; }
+    // GL_MAX_VERTEX_ATTRIBS limits locations. Any number of names can share them before link selects the active inputs.
+    if (j == p->nbind) {
+        if (j == p->capbind) {
+            int cap = j ? 2 * j : 8;
+            abind_t *bindings = realloc(p->bind, cap * sizeof *bindings);
+            if (!bindings) { gl_error(GL_OUT_OF_MEMORY); return; }
+            p->bind = bindings; p->capbind = cap;
+        }
+        p->bind[j].name = strdup(name);
+        if (!p->bind[j].name) { gl_error(GL_OUT_OF_MEMORY); return; }
+        p->nbind++;
+    }
     p->bind[j].index = (int)index;
 }
 // Validation is a snapshot of the linked executable and its active samplers' current units. Different sampler types cannot share a unit, and each stage must fit its limits.
@@ -4530,7 +4594,10 @@ GL(glGetProgramiv, void, GLuint pr, GLenum p, GLint *v) {
     RED1("glGetProgramiv(%#x) not implemented", p); *v = 0;
 }
 static void prog_free(GLuint pr) {   // the program goes, and its attachments with it
-    prog_t *p = &g_sps[pr]->p; prog_clear(p); shader_release(&p->vs); shader_release(&p->fs); shader_release(&p->other); free(g_sps[pr]); g_sps[pr] = NULL;
+    prog_t *p = &g_sps[pr]->p;
+    for (int i = 0; i < p->nbind; i++) free(p->bind[i].name);
+    free(p->bind);
+    prog_clear(p); shader_release(&p->vs); shader_release(&p->fs); shader_release(&p->other); free(g_sps[pr]); g_sps[pr] = NULL;
 }
 static int program_current(GLuint name);
 // As in GL, the current program deleted stays in use, its draws going on, until another is made current

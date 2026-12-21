@@ -85,6 +85,7 @@ def load_module(name, path):   # a module from a file (another script or tool of
 
 
 bench = load_module('bench', REPO / 'scripts/bench.py')
+gamemod = load_module('game', REPO / 'dm/games/game.py')
 shader_regressions = load_module('shader_regressions', REPO / 'dm/gfx/tools/shader_regressions.py')
 usage = load_module('usage', REPO / 'dm/tools/usage.py')   # usage manifests and change impact (regress.py usage / impact)
 run_saves = load_module('run_saves', REPO / 'dm/tools/run_saves.py')   # cloud saves off in every run (run_env)
@@ -98,9 +99,10 @@ rfs = shader_lib.romfs
 # Where they are depends on the machine (a drive with room for the trees and the games' NSP folders): set with --root / --games-dir or REGRESS_ROOT / REGRESS_GAMES, checked in main
 ROOT = Path(os.environ.get('REGRESS_ROOT', ''))
 GAMES = Path(os.environ.get('REGRESS_GAMES', ''))
-REWRITER = ('dm/tools/patch_nso.py', 'dm/tools/jump_solver.py', 'dm/tools/nso.py', 'dm/tools/mod_layout.py', 'dm/tools/nso_code.py', 'dm/tools/nso_asm.py', 'dm/tools/nso_syms.py', 'dm/tools/nso_match.py', 'dm/tools/sdk_patches.py', 'dm/tools/engine_patches.py', 'dm/tools/ue_cvar.py', 'dm/tools/ue_malloc.py', 'dm/tools/ue_region.py', 'dm/tools/ue_ring.py', 'dm/tools/fps_target.py', 'dm/tools/monolith_fps.py', 'dm/tools/monolith_region.py', 'dm/tools/loader_census.py', 'dm/tools/ue_fixed_rate.py', 'dm/tools/unity_fps.py', 'dm/tools/unity_bucket.py', 'dm/tools/snowdrop_pools.py')
+REWRITER = ('dm/tools/patch_nso.py', 'dm/tools/jump_solver.py', 'dm/tools/nso.py', 'dm/tools/mod_layout.py', 'dm/tools/nso_code.py', 'dm/tools/nso_asm.py', 'dm/tools/nso_syms.py', 'dm/tools/nso_match.py', 'dm/tools/sdk_patches.py', 'dm/tools/engine_patches.py', 'dm/tools/ue_cvar.py', 'dm/tools/ue_malloc.py', 'dm/tools/ue_region.py', 'dm/tools/ue_ring.py', 'dm/tools/fps_target.py', 'dm/tools/monolith_fps.py', 'dm/tools/monolith_region.py', 'dm/tools/re_engine_region.py', 'dm/tools/loader_census.py', 'dm/tools/ue_fixed_rate.py', 'dm/tools/unity_fps.py', 'dm/tools/unity_bucket.py', 'dm/tools/snowdrop_pools.py')
 HEAVY_EXE = {'clang', 'make', 'xcodebuild', 'ld', 'ld64', 'swift-frontend', 'dotnet', 'metal', 'metal-tt', 'air-tt', 'applegpu-nt', 'dmsh_xlate', 'spirv-cross'}   # jobs that skew a measurement
-HEAVY_PY = r'(dmsh_build|shader_split|own_compilers|patch_nso|vk_shaders)\.py'   # (the shared measuring rule)
+PY_EXE = r'(?:python|pypy)(?:\d+(?:\.\d+)*t?)?'
+HEAVY_PY = r'(?<![\w.-])(?:dmsh_build|shader_split|own_compilers|patch_nso|vk_shaders)\.py(?![\w.-])'   # (the shared measuring rule)
 # Tolerances, from runs of one revision against itself (docs/development.md, The regression harness)
 TOL = {'fps_pct': 10.0, 'p99_pct': 30.0, 'p99_ms': 4.0, 'footprint_pct': 15.0, 'footprint_mb': 300.0, 'prepare_s': 10.0, 'prepare_x': 1.5, 'prebuild_x': 1.5, 'prebuild_s': 30.0,
        'dhash_bits': 12, 'rgb_diff': 12.0,
@@ -306,7 +308,7 @@ class Game:
     def env(self, tree):   # shader tools write profile tables: use a copy in the game's work folder, keeping the revision tree and the player's build untouched
         env = dict(os.environ, DM_GAME=self.id)
         prof = self.profile_dir(tree)
-        env.update(DM_GAMES_DIR=str(prof.parent), DM_GAMES_FIRST='1')
+        env.update(DM_GAMES_DIR=gamemod.join_games_dir([prof.parent]), DM_GAMES_FIRST='1')
         if self.kind == 'nvn' and not (prof / 'pso_pairs.tsv').is_file():
             pairs = self.build / 'shader/pso_pairs.tsv'
             if pairs.is_file(): env['DM_PSO_PAIRS'] = str(pairs)
@@ -375,7 +377,7 @@ class Game:
         if not (sdir / 'done.ok').is_file():
             part = sdir.with_name(skey + '.partial')
             shutil.rmtree(part, ignore_errors=True); (part / 'tables').mkdir(parents=True)
-            senv = dict(os.environ, DM_GAME=self.id, DM_GAMES_DIR=str(dst.parent), DM_GAMES_FIRST='1', DM_SPLIT_REGISTERED_MAP='')
+            senv = dict(os.environ, DM_GAME=self.id, DM_GAMES_DIR=gamemod.join_games_dir([dst.parent]), DM_GAMES_FIRST='1', DM_SPLIT_REGISTERED_MAP='')
             if (self.build / 'tools/dmhost').is_file() and self.patched:
                 senv.update(DM_OODLE_HOST=str(self.build / 'tools/dmhost'), DM_OODLE_MODULES=str(self.patched))
             if self.patched and (self.patched / 'nro').is_dir():
@@ -687,7 +689,7 @@ def chain_build_locked(tree, g, a, v, inp, key, out):
         if g.kind == 'nvn': m['interface'] = interface_check(tree, g, out); pack_chain(tree, out / f'b-{v}')
         return m, out
     out.mkdir(parents=True, exist_ok=True); tmp = game_root(g) / 'tmp'; tmp.mkdir(exist_ok=True)
-    env = dotnet_env(g.env(tree)); env.update(WORK=str(tmp), TMPDIR=str(tmp) + '/', J=str(jobs))
+    env = dotnet_env(g.env(tree)); env.pop('DMSH_PROGRESS', None); env.update(WORK=str(tmp), TMPDIR=str(tmp) + '/', J=str(jobs))
     t0 = time.time(); log = out / 'build.log'
     done = (out / 'built.ok').is_file()   # a build whose outputs are complete (a run stopped while hashing, or a build made by hand); its manifest is made again
     gl_ok = None
@@ -700,14 +702,19 @@ def chain_build_locked(tree, g, a, v, inp, key, out):
         lib = out / f'b-{v}'
         if not done:
             pkg = g.pkg_dir(tree) if hasattr(g, 'pkg_dir') else g.build / 'shader/pkg'
+            prog = tmp / f'progress-{key}-{os.getpid()}.json'; prog.unlink(missing_ok=True)
+            build_env = dict(env, DMSH_PROGRESS=str(prog))
             say(f'  {g.id}: chain {v} (inputs {inp}) of {tree.id}: translating the shaders ({jobs} workers) → {out}')
             command = [sys.executable, entry, pkg, out]
-            if cas.suffix == '.db':
-                command = [sys.executable, REPO / 'dm/tools/shader_cache.py', '--run', '--readonly', g.build / 'shader/cache', entry, pkg, out]
-                rc, paused = run_heavy(command, log, tree.path, env, a, f'{g.id} shader build')
-            else:
-                tree_tar.unpack(cas, say)
-                rc, paused = run_heavy(command, log, tree.path, env, a, f'{g.id} shader build')
+            try:
+                if cas.suffix == '.db':
+                    command = [sys.executable, REPO / 'dm/tools/shader_cache.py', '--run', '--readonly', g.build / 'shader/cache', entry, pkg, out]
+                    rc, paused = run_heavy(command, log, tree.path, build_env, a, f'{g.id} shader build')
+                else:
+                    tree_tar.unpack(cas, say)
+                    rc, paused = run_heavy(command, log, tree.path, build_env, a, f'{g.id} shader build')
+            finally:
+                prog.unlink(missing_ok=True)
             t0 += paused
             if rc or not (shader_lib.view(lib) / '_b_build.json').is_file():   # a folder (an older revision's dmsh_build.py) or the image a newer one writes
                 raise HarnessError(f'{g.id}: dmsh_build.py of {tree.id} failed (exit {rc}); last lines of {log}:\n' + ''.join(collections.deque(open(log, errors='replace'), maxlen=8)))
@@ -1031,9 +1038,9 @@ def modules_for(tree, g, rewrite, jobs):
         for ln in nro.read_text().splitlines():
             c = ln.split('\t')
             if ln.strip() and not ln.startswith(('#', 'refused\t')): src[c[0]] = nro.parent / (c[0] + '.nro')
-    extra_patches = [p for d in mods.get('DM_GAMES_DIR', '').split(os.pathsep) if d for p in sorted(Path(d).glob('*/patches.py'))]
+    extra_patches = [p for d in gamemod.extra_dirs(mods) for p in sorted(d.glob('*/patches.py'))]
     profile_name = Path(mods.get('DM_GAME') or '-').name
-    profile_tsvs = [tree.path / 'dm/games' / profile_name / 'game.tsv'] + [Path(d) / profile_name / 'game.tsv' for d in mods.get('DM_GAMES_DIR', '').split(os.pathsep) if d]
+    profile_tsvs = [tree.path / 'dm/games' / profile_name / 'game.tsv'] + [d / profile_name / 'game.tsv' for d in gamemod.extra_dirs(mods)]
     own = []
     for tsv in profile_tsvs:
         try: own.append([l for l in tsv.read_text(encoding='utf-8').splitlines() if l.startswith('build\t')])
@@ -1103,19 +1110,66 @@ def heavy_jobs():   # other builds now running: not this process's, not stopped,
         return False
     for pid, (parent, stat, cpu, cmd) in rows.items():
         words = cmd.split(); exe = os.path.basename(words[0]) if words else ''
-        if managed(pid) or stat.startswith('T') or not (exe in HEAVY_EXE or re.search(HEAVY_PY, cmd)): continue
+        # HEAVY_PY matches only Python interpreters running those scripts, not ssh clients, wrapper shells or editors whose arguments mention them.
+        heavy = exe in HEAVY_EXE or (re.fullmatch(PY_EXE, exe, re.I) is not None and re.search(HEAVY_PY, cmd) is not None)
+        if managed(pid) or stat.startswith('T') or not heavy: continue
         # MSBuild reuse workers outlive their build. A sleeping, zero-CPU orphan is idle; active or I/O-blocked workers and build commands still count.
         if exe == 'dotnet' and parent == 1 and stat.startswith('S') and cpu == 0 and any(w.endswith('/MSBuild.dll') for w in words[1:]) and '/nodemode:1' in words and '/nodeReuse:true' in words: continue
         out.append(f'{pid} {cmd}')
     return out
 
 
+PROGRESS_BEAT = 30   # seconds between progress lines (matches build_ipa_from_nsp.py's lines mode)
+
+
+def fmt_hms(s):
+    s = max(0, int(s))
+    if s < 60: return f'{s}s'
+    m, sec = divmod(s, 60)
+    if m < 60: return f'{m}m {sec:02d}s'
+    h, m = divmod(m, 60)
+    return f'{h}h {m:02d}m'
+
+
+def _fmt_bytes(n):
+    for u, d in (('GB', 2**30), ('MB', 2**20)):
+        if n >= d: return f'{n / d:.1f} {u}'
+    return f'{n / 2**10:.1f} KB'
+
+
+def format_dmsh_progress(path, what, elapsed):   # reads dmsh_build.py's DMSH_PROGRESS JSON (same fields as build_ipa_from_nsp.py ShaderWatch)
+    try: p = json.loads(Path(path).read_text())
+    except (OSError, ValueError): return None
+    if not isinstance(p, dict): return None
+    step = p.get('step') or 'compiling'
+    done, total = p.get('done'), p.get('total')
+    unit = 'shaders' if step in ('cache check', 'compiling') else (p.get('unit') or '')
+    pct = f'{min(done / total, 0.99) * 100:.0f}%' if total and done is not None else ''
+    count = (f'{done:,}/{total:,}' if total else f'{done:,}') + (f' {unit}' if unit else '') if done is not None else ''
+    if step == 'cache check':
+        note = f'{p["cached"]:,} cached' if p.get('cached') is not None else ''
+    elif step == 'compiling':
+        note = f'{p["misses"]:,} not cached' if p.get('misses') else ''
+    elif p.get('bytes'):
+        note = _fmt_bytes(p['bytes'])
+    else:
+        note = p.get('note') or ''
+    parts = [x for x in (pct, count, note, fmt_hms(elapsed)) if x]
+    return f'    {what} · {step}: ' + ', '.join(parts)
+
+
 def wait_idle(limit):   # the shared rule: measure only while no build or other heavy job runs
-    t0, said = time.time(), False
-    while time.time() - t0 < limit:
+    t0, said, last_beat = time.time(), False, 0.0
+    while True:
+        el = time.time() - t0
+        if el >= limit: break
         jobs = heavy_jobs()
         if not jobs: return True
-        if not said: say(f'    waiting for other jobs to end ({len(jobs)}: {", ".join(j.split(None, 1)[1][:40] for j in jobs[:3])})'); said = True
+        summary = ', '.join(j.split(None, 1)[1][:40] for j in jobs[:3])
+        if not said:
+            say(f'    waiting for other jobs to end ({len(jobs)}: {summary})'); said = True; last_beat = el
+        elif el - last_beat >= PROGRESS_BEAT * 2:
+            say(f'    waiting for other jobs to end: {fmt_hms(el)}/{fmt_hms(limit)} ({len(jobs)}: {summary})'); last_beat = el
         time.sleep(5)
     say('    other jobs still run: measuring anyway (marked busy)'); return False
 
@@ -1135,13 +1189,22 @@ def run_heavy(cmd, log, cwd, env, a, what):
     it, resumed first; a process of the group still running proc_group.DRAIN s after the job's own exit is stopped and fails the job (exit status 1 when the job's own was 0;
     its line ends the log: what it writes may be incomplete). → (exit status, seconds paused)"""
     paused, t_pause = 0.0, None
+    progress = env.get('DMSH_PROGRESS') if env else None
+    t0, mpaused, mt_pause, last_prog = (time.monotonic(), 0.0, None, 0.0) if progress is not None else (0.0, 0.0, None, 0.0)
     with open(log, 'w') as f, proc_group.Group(cmd, cwd=cwd, env=env, stdout=f, stderr=subprocess.STDOUT) as g:
         while g.p.poll() is None:
             held = bench.lock_holder(a.pause_lock) if a.pause_lock else None
             if held is not None and t_pause is None:
                 g.pause(); t_pause = time.time(); say(f'    {what}: paused while process {held} holds the measuring lock')
+                if progress is not None: mt_pause = time.monotonic()
             elif held is None and t_pause is not None:
                 g.resume(); paused += time.time() - t_pause; t_pause = None; say(f'    {what}: resumed')
+                if mt_pause is not None: mpaused += time.monotonic() - mt_pause; mt_pause = None
+            if progress is not None and t_pause is None:
+                el = time.monotonic() - t0 - mpaused
+                if el - last_prog >= PROGRESS_BEAT:
+                    line = format_dmsh_progress(progress, what, el)
+                    if line: say(line); last_prog = el
             try: g.p.wait(HEAVY_POLL)
             except subprocess.TimeoutExpired: pass
         if t_pause is not None: paused += time.time() - t_pause   # it ended while stopped (killed from outside)
@@ -1310,7 +1373,7 @@ def run_env(g, art, route, outdir, a):
     else: save.mkdir()
     temp.mkdir()
     env = dict(os.environ, DM_ROOT=str(g.build), DM_ROMFS=str(g.romfs()), DM_SAVE=str(save), DM_TEMP=str(temp), DM_MSL_DIR=str(lib), DM_FONT_DIR=str(g.build / 'font'),
-               DM_WINDOW='1', DM_WINDOW_TOP='1', DM_FOCUS_KEEP='1', DM_AUDIO='0', DM_METAL_HUD='0' if a.no_hud else '1', DM_CTL=str(outdir / 'ctl'), TMPDIR=str(game_root(g) / 'tmp') + '/')
+               DM_WINDOW='1', DM_WINDOW_TOP='spaces', DM_FOCUS_KEEP='1', DM_AUDIO='0', DM_METAL_HUD='0' if a.no_hud else '1', DM_CTL=str(outdir / 'ctl'), TMPDIR=str(game_root(g) / 'tmp') + '/')
     if g.kind == 'nvn':
         env.update(DM_NVN_SHMAP=str(prof / 'shader_map.tsv'), DM_NVN_TSV=str(outdir / 'frames.tsv'), DM_NVN_TSV_CALLS='0')
         if not (prof / 'pso_pairs.tsv').is_file() and (g.build / 'shader/pso_pairs.tsv').is_file(): env['DM_PSO_PAIRS'] = str(g.build / 'shader/pso_pairs.tsv')
@@ -1383,18 +1446,22 @@ def hang_evidence(p, cwd):
     return out.name if r.returncode == 0 and out.is_file() else None
 
 
+PREBUILD_PROG_RE = re.compile(
+    r'pipeline prebuild: (\d+) of (\d+) (?:prewarm lines|pairs), (\d+) (?:bases compiled|built), \d+ already archived(?:, \d+ left to the draws)?, (\d+) failed')
+
+
 def run_watched(cmd, env, cwd, log, a, limit, hang, kind, what, shots=(), frames=None, until=None, start_limit=None):
     """Runs one host process under the watchdog, holding the measuring lock and keeping the display on; stops after limit seconds (play seconds from the first frame for games, with startup bounded by start_limit, default limit), or once its log has a line matching until"""
     check_disk(a.min_free_gb)
     busy = not wait_idle(a.wait_idle)
     take_lock(a.lock, what)
     p = caf = None; t0w = time.time(); t0 = time.monotonic()
-    st = {'max_frame': -1, 'first': None, 'last_new': None, 'hang': None, 'peak': 0, 'presents': [], 'pos': 0, 'logpos': 0, 'frame_t': [], 'upos': 0, 'until': None, 'sample': None}
+    st = {'max_frame': -1, 'first': None, 'last_new': None, 'hang': None, 'peak': 0, 'presents': [], 'pos': 0, 'logpos': 0, 'frame_t': [], 'upos': 0, 'until': None, 'sample': None, 'pb': None, 'pb_sz': 0}
     try:
         (cwd / 'ctl').write_text('')
         with open(log, 'w') as lf: p = subprocess.Popen([str(c) for c in cmd], cwd=cwd, env=env, stdout=lf, stderr=subprocess.STDOUT)
         caf = subprocess.Popen(['caffeinate', '-d', '-i', '-w', str(p.pid)])
-        todo = list(shots); last_fp = 0
+        todo = list(shots); last_fp = 0; last_prog = 0.0
         start_cap = limit if start_limit is None else start_limit
         while p.poll() is None:
             el = time.monotonic() - t0
@@ -1428,10 +1495,33 @@ def run_watched(cmd, env, cwd, log, a, limit, hang, kind, what, shots=(), frames
                     if n > st['max_frame']: st['max_frame'] = n; new = True; st['presents'].append((el, n))
             elif kind == 'prebuild':
                 sz = log.stat().st_size if log.is_file() else 0
-                if sz != st['logpos']: st['logpos'] = sz; new = True
+                if sz != st['pb_sz']:
+                    st['pb_sz'] = sz; new = True
+                    with open(log, errors='replace') as fh:
+                        fh.seek(st['logpos']); chunk = fh.read(); cut = chunk.rfind('\n') + 1; st['logpos'] += len(chunk[:cut].encode())
+                    for m in PREBUILD_PROG_RE.finditer(chunk[:cut]):
+                        st['pb'] = tuple(int(x) for x in m.groups())
             if new:
                 st['last_new'] = el; st['frame_t'].append((el, st['max_frame']))
                 if st['first'] is None and kind != 'prebuild': st['first'] = el
+            if el - last_prog >= PROGRESS_BEAT:
+                last_prog = el
+                if kind == 'prebuild':
+                    if st['pb']:
+                        done, total, built, failed = st['pb']
+                        pct = f'{min(done / total, 0.99) * 100:.0f}%' if total else ''
+                        parts = [x for x in (pct, f'{done:,}/{total:,} pipelines', f'{built:,} compiled', f'{failed:,} failed' if failed else '', fmt_hms(el)) if x]
+                        say(f'    {what}: ' + ', '.join(parts))
+                    else:
+                        say(f'    {what}: {fmt_hms(el)}')
+                elif st['first'] is None:
+                    say(f'    {what}: starting, {fmt_hms(el)}/{fmt_hms(start_cap)}')
+                else:
+                    play = el - st['first']
+                    pct = f'{min(play / limit, 0.99) * 100:.0f}%' if limit else ''
+                    fr = f'frame {st["max_frame"]:,}' if st['max_frame'] >= 0 else ''
+                    parts = [x for x in (pct, f'{fmt_hms(play)}/{fmt_hms(limit)}', fr) if x]
+                    say(f'    {what}: ' + ', '.join(parts))
             # A shot's seconds count from the frame the game presents first, not from the process: a cold start
             # that prepares pipelines for minutes before frame 1 would otherwise land every shot on a different
             # point of a moving title screen, and check would report a regression that is not one (#3513).
@@ -1725,7 +1815,7 @@ def replayer_for(tree, g, a):
     dst = game_root(g) / 'replayer' / tree.id / 'nvn_replay'
     if dst.is_file(): return dst
     say(f'  {g.id}: building the replayer of {tree.id}')
-    logs = game_root(g) / 'tmp'; logs.mkdir(parents=True, exist_ok=True); env = g.env(tree)
+    logs = game_root(g) / 'tmp'; logs.mkdir(parents=True, exist_ok=True); env = g.env(tree); env.pop('DMSH_PROGRESS', None)
     (tree.path / 'dm/gfx/tests/nvn_replay').unlink(missing_ok=True)   # one binary per tree but one header per game: make would keep another game's binary, newer than this game's header
     for d, target in (('dm/host', 'game_profile'), ('dm/gfx/tests', 'nvn_replay')):   # the profile header first: the tests' rule keeps a stale one
         log = logs / f'replayer-{tree.id}-{g.id}-{target}.log'
@@ -1996,6 +2086,12 @@ def report_md(rep):
          f"Baseline {rev(b)}" + (f", candidate {rev(c)}" if c else '') + f"; {rep['machine']['chip']}, macOS {rep['machine']['macos']}, {rep['machine']['xcode']}; {rep['secs']:g} s", '',
          '| game | status | shaders (base → cand) | newly failing | newly building | changed MSL | interface (new / known) | boot | fps p50 | frame p99 ms | peak MB | prepare s | new RED |',
          '|---|---|---|---|---|---|---|---|---|---|---|---|---|']
+    def chain_unexercised(ch):
+        bb, cb = ch.get('baseline') or {}, ch.get('candidate') or {}
+        bch, cch = bb.get('chain'), cb.get('chain')
+        ch_d = ch.get('changed') or {}
+        return bool(cb and bch and cch and bch != cch and ch_d.get('msl') == 0 and ch_d.get('shaders') == 0
+                    and not ch.get('newly_failing') and not ch.get('added_failing') and not ch.get('newly_passing'))
     for gid, g in rep['games'].items():
         ch = g.get('chain', {}); sm = g.get('smoke', {})
         bb, cb = ch.get('baseline') or {}, ch.get('candidate') or {}
@@ -2009,12 +2105,16 @@ def report_md(rep):
             if 'candidate' in sm: return f'{bv} → {cv}'
             return str(bv) if bv is not None else '–'
         nr = len((sm.get('diff') or {}).get('new_red', [])) if 'diff' in sm else '–'
+        ch_d = ch.get('changed') or {}
+        msl_col = '0 (unexercised)' if chain_unexercised(ch) else (ch_d.get('msl', '–') if cb else '–')
         L.append(f"| {g['name']} `{gid}` | **{g['status']}** | {shaders} | {len(ch.get('newly_failing', [])) if cb else '–'} | {len(ch.get('newly_passing', [])) if cb else '–'} | "
-                 f"{(ch.get('changed') or {}).get('msl', '–') if cb else '–'} | {itf_s} | {boot} | {mv('fps')} | {mv('frame_p99')} | {mv('peak_footprint_mb')} | {mv('prepare_s')} | {nr} |")
+                 f"{msl_col} | {itf_s} | {boot} | {mv('fps')} | {mv('frame_p99')} | {mv('peak_footprint_mb')} | {mv('prepare_s')} | {nr} |")
     for gid, g in rep['games'].items():
         L += ['', f"### {g['name']} `{gid}`: {g['status']}"]
         L += [f'- {x}' for x in g['reasons']] + [f'- known (baseline too): {x}' for x in g['known']]
         ch = g.get('chain', {})
+        if chain_unexercised(ch):
+            L.append(f"- note: chain changed (`{ch['baseline']['chain']}` → `{ch['candidate']['chain']}`) with 0 changed shaders (0 changed MSL) — this game did not exercise the chain change")
         for x in ch.get('newly_failing', [])[:30]: L.append(f"  - newly failing `{x['key']}` {x['status']}: {x['error'][:120]}")
         for x in ch.get('added_failing', [])[:30]: L.append(f"  - new shader failing `{x['key']}` {x['status']}: {x['error'][:120]}")
         for kind, text in LOSS_TEXT.items():

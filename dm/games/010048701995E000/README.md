@@ -25,3 +25,6 @@ At the original 30 fps setting, the windowed run with audio and Metal HUD averag
 ## Cheats
 
 The launcher's two cheat switches （硬币16k coins 16000, 生命1000 health 1000, both default on) are build-time stubs in the ARM32 translator (`dm/tools/arm32_xlate.c`): at `main+0x120fe8` and `main+0x39d7b4` the translated code checks a flag word on the module's cheat page (the `CHEAT_PAGE` fixup) and either runs the game's own load or sets the field, the semantics of the cheat file's caves. Runtime cheat writes cannot reach translated code, so the host writes the flags at game start (`dm_arm32_cheats_apply` in `dm/host/loader.c`) from `DM_CHEAT_SLOT1/2`. The sites are gated to main build `a71ec0b9` with the reviewed instruction words checked at translation time.
+## iPad community report
+
+[Discussion #4230](https://github.com/seedds/nxnative/discussions/4230) reports **60 fps** on an 11-inch M4 iPad Pro (`iPad16,3`, 8 GB, iPadOS 27.2.1) from Dec 12–18 `main` (title, menu or intro only; gameplay remains untested).

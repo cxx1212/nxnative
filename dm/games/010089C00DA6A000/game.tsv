@@ -46,8 +46,7 @@ render_base	1600x900 1600x900
 # 44-48 fps (GPU p50 16.5 ms, spikes to 78 ms, submit p95 16 ms) and even the 30 fps cap dropped 29-41% of frames;
 # 0.75 renders 1200x675 (56% of the pixels). MTL4 pipelines on: the pipeline archive and hybrid pipelines (v1
 # shipped the launcher default off, as Mario Wonder's final3 did)
-render_scale	0.75
-pso_mtl4	on
+render_scale	0.6
 
 # ---- Presentation ----
 # The Switch version steps its game a fixed amount per update at 30 fps in battle: a KIDS task waits out 1/30 s and

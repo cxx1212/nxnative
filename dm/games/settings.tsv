@@ -80,9 +80,10 @@ DM_CHEAT_SLOT14	toggle	倒计时无限/!倒计时无限	0	fixups:OPW4_CHEATS	游
 DM_FPS_THERMAL_CAP	toggle	-	1	platform:ios	性能	发热限帧	设备发热或低电量模式时自动把帧率上限降到 30 帧，恢复后自动解除。
 DM_WIDE_FALLBACK	toggle	-	1	platform:ios	性能	宽屏故障回退	宽屏下画面冻结或崩溃时自动退回 16:9 并给出提示，可在启动页重新开启宽屏。
 DM_PRESENT_SNAP	toggle	-	DM_GAME_PRESENT_SNAP	gfxapi:nvn	性能	帧缓冲	最多增加一帧显示延迟。
-DM_PSO_MTL4	toggle	-	DM_GAME_PSO_MTL4|1	gfxapi:nvn	性能	Metal 4 管线	会保留管线库，占用更多内存。
+DM_PSO_MTL4	toggle	-	1	gfxapi:nvn	性能	Metal 4 管线	会保留管线库，占用更多内存。
 DM_PSO_PREBUILD	toggle	-	1	gfxapi:nvn	性能	管线预编译	首次启动需等待几分钟，仅一次。	needs=DM_PSO_MTL4=1
 DM_PSO_WARM_MAX	choice	0=无限制,3000=3000,6000=6000,12000=12000,20000=20000,30000=30000	0	gfxapi:nvn	性能	启动着色器上限	限制首帧前预先准备的着色器数量（本机列表优先预热；即使选无限制，内存上限仍可能让预热提前停止）。数值越小启动越快、占内存越少，但游玩中编译着色器越多。
 DM_NVN_ENC_THREAD	toggle	-	1	gfxapi:nvn	性能	编码线程
 DM_FPS_HOLD	toggle	on/off	DM_GAME_FPS_HOLD	DM_GAME_FPS_TARGET!=0	性能	延迟时保持帧
 DM_METAL_HUD	toggle	-	0	always	性能	性能 HUD
+DM_WINDOW_TOP	toggle	-	0	platform:mac	Game	窗口置顶	让游戏窗口保持在其他窗口之上。

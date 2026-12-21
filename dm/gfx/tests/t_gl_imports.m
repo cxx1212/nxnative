@@ -312,6 +312,68 @@ static void test_compressed_arrays(void) {
     h_glDeleteTextures(1, &name);
 }
 
+// Multi-level uncompressed glTexImage3D (2D arrays and 3D volumes) keeps every mip level and
+// defers Metal texture creation across glTexSubImage3D fills until first use.
+static void test_teximage3d_mipmaps(void) {
+    GLuint name = 0;
+    uint8_t lv0[4 * 4 * 2 * 4], lv1[2 * 2 * 2 * 4], lv2[1 * 1 * 2 * 4], got[4 * 4 * 4];
+    for (unsigned i = 0; i < sizeof lv0; i++) lv0[i] = (uint8_t)(i + 1);
+    for (unsigned i = 0; i < sizeof lv1; i++) lv1[i] = (uint8_t)(0x40 + i);
+    for (unsigned i = 0; i < sizeof lv2; i++) lv2[i] = (uint8_t)(0x80 + i);
+
+    h_glGenTextures(1, &name); h_glBindTexture(GL_TEXTURE_2D_ARRAY, name);
+    h_glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, 4, 4, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, lv0);
+    h_glTexImage3D(GL_TEXTURE_2D_ARRAY, 1, GL_RGBA8, 2, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, lv1);
+    h_glTexImage3D(GL_TEXTURE_2D_ARRAY, 2, GL_RGBA8, 1, 1, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, lv2);
+    assert(h_glGetError() == GL_NO_ERROR);
+    tex_t *t = tex_of(name); assert(!t->made && tex_make(t, 0));
+    assert(t->tex.arrayLength == 2 && t->tex.mipmapLevelCount == 3);
+    [t->tex getBytes:got bytesPerRow:16 bytesPerImage:0 fromRegion:MTLRegionMake2D(0, 0, 4, 4) mipmapLevel:0 slice:1];
+    assert(!memcmp(got, lv0 + 64, 64));
+    [t->tex getBytes:got bytesPerRow:8 bytesPerImage:0 fromRegion:MTLRegionMake2D(0, 0, 2, 2) mipmapLevel:1 slice:1];
+    assert(!memcmp(got, lv1 + 16, 16));
+    [t->tex getBytes:got bytesPerRow:4 bytesPerImage:0 fromRegion:MTLRegionMake2D(0, 0, 1, 1) mipmapLevel:2 slice:1];
+    assert(!memcmp(got, lv2 + 4, 4));
+    h_glDeleteTextures(1, &name);
+
+    // NULL allocation followed by glTexSubImage3D before defining the next mip level.
+    h_glGenTextures(1, &name); h_glBindTexture(GL_TEXTURE_2D_ARRAY, name);
+    h_glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, 4, 4, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    h_glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0, 0, 0, 0, 4, 4, 2, GL_RGBA, GL_UNSIGNED_BYTE, lv0);
+    h_glTexImage3D(GL_TEXTURE_2D_ARRAY, 1, GL_RGBA8, 2, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    h_glTexSubImage3D(GL_TEXTURE_2D_ARRAY, 1, 0, 0, 1, 2, 2, 1, GL_RGBA, GL_UNSIGNED_BYTE, lv1 + 16);
+    assert(h_glGetError() == GL_NO_ERROR);
+    t = tex_of(name); assert(!t->made && tex_make(t, 0) && t->tex.mipmapLevelCount == 2);
+    [t->tex getBytes:got bytesPerRow:16 bytesPerImage:0 fromRegion:MTLRegionMake2D(0, 0, 4, 4) mipmapLevel:0 slice:1];
+    assert(!memcmp(got, lv0 + 64, 64));
+    [t->tex getBytes:got bytesPerRow:8 bytesPerImage:0 fromRegion:MTLRegionMake2D(0, 0, 2, 2) mipmapLevel:1 slice:1];
+    assert(!memcmp(got, lv1 + 16, 16));
+    h_glDeleteTextures(1, &name);
+
+    // Multi-level 3D volume texture: slices halve per level and every slice uploads.
+    uint8_t v0[2 * 2 * 2 * 4], v1[4];
+    for (unsigned i = 0; i < sizeof v0; i++) v0[i] = (uint8_t)(0x10 + i);
+    for (unsigned i = 0; i < sizeof v1; i++) v1[i] = (uint8_t)(0x90 + i);
+    h_glGenTextures(1, &name); h_glBindTexture(GL_TEXTURE_3D, name);
+    h_glTexImage3D(GL_TEXTURE_3D, 0, GL_RGBA8, 2, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, v0);
+    h_glTexImage3D(GL_TEXTURE_3D, 1, GL_RGBA8, 1, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, v1);
+    assert(h_glGetError() == GL_NO_ERROR);
+    t = tex_of(name); assert(!t->made && tex_make(t, 0));
+    assert(t->tex.depth == 2 && t->tex.mipmapLevelCount == 2);
+    [t->tex getBytes:got bytesPerRow:8 bytesPerImage:16 fromRegion:MTLRegionMake3D(0, 0, 1, 2, 2, 1) mipmapLevel:0 slice:0];
+    assert(!memcmp(got, v0 + 16, 16));
+    [t->tex getBytes:got bytesPerRow:4 bytesPerImage:4 fromRegion:MTLRegionMake3D(0, 0, 0, 1, 1, 1) mipmapLevel:1 slice:0];
+    assert(!memcmp(got, v1, 4));
+    h_glDeleteTextures(1, &name);
+
+    // Immutable storage rejects glTexImage3D.
+    h_glGenTextures(1, &name); h_glBindTexture(GL_TEXTURE_2D_ARRAY, name);
+    h_glTexStorage3D(GL_TEXTURE_2D_ARRAY, 2, GL_RGBA8, 4, 4, 2);
+    h_glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, 4, 4, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, lv0);
+    assert(h_glGetError() == GL_INVALID_OPERATION);
+    h_glDeleteTextures(1, &name);
+}
+
 static void test_packed_uploads(void) {
     static const struct { GLenum internal, format, type; MTLPixelFormat metal; } cases[] = {
         {GL_RGB10_A2, GL_RGBA, GL_UNSIGNED_INT_2_10_10_10_REV, MTLPixelFormatRGB10A2Unorm},
@@ -1497,10 +1559,19 @@ static void test_active_attributes(void) {
     GLint value;
     h_glGetProgramiv(pr, GL_ACTIVE_ATTRIBUTE_MAX_LENGTH, &value); assert(value == 0);
     shader_of(vs)->si = &vsi; shader_of(vs)->fn = (id)[NSObject new];
-    h_glAttachShader(pr, vs); h_glBindAttribLocation(pr, 7, "position"); h_glLinkProgram(pr);
+    h_glAttachShader(pr, vs);
+    for (GLuint i = 0; i < 16; i++) {
+        char unused[32]; snprintf(unused, sizeof unused, "unused%u", i);
+        h_glBindAttribLocation(pr, i, unused);
+    }
+    h_glBindAttribLocation(pr, 7, "position"); h_glLinkProgram(pr);
     h_glGetProgramiv(pr, GL_ACTIVE_ATTRIBUTES, &value); assert(value == 2);
     h_glGetProgramiv(pr, GL_ACTIVE_ATTRIBUTE_MAX_LENGTH, &value); assert(value == sizeof "position");
     assert(h_glGetAttribLocation(pr, "position") == 7);
+    h_glBindAttribLocation(pr, 5, "position");
+    assert(h_glGetAttribLocation(pr, "position") == 7);
+    h_glLinkProgram(pr);
+    assert(h_glGetAttribLocation(pr, "position") == 5);
 
     GLsizei length; GLint count; GLenum type; char name[16];
     active(pr, 0, sizeof name, &length, &count, &type, name);
@@ -3258,6 +3329,64 @@ static void test_core_gl_completeness(void) {
     h_glGetBufferParameteriv(GL_ARRAY_BUFFER, 0x88bc, &mapped); assert(mapped == 1);
     h_glUnmapBuffer(GL_ARRAY_BUFFER);
     h_glGetBufferPointerv(GL_ARRAY_BUFFER, 0x88bd, &qptr); assert(qptr == NULL);
+    // Replacing storage starts the new data store unmapped (OpenGL 4.6 Table 6.3); failed replacements keep existing state.
+    h_glBufferData(GL_ARRAY_BUFFER, 4096, NULL, 0x88e8);
+    ptr = h_glMapBuffer(GL_ARRAY_BUFFER, GL_WRITE_ONLY); assert(ptr != NULL);
+    h_glBufferData(GL_ARRAY_BUFFER, 0, NULL, 0x88e4);   // zero-sized storage removal
+    assert(h_glGetError() == GL_NO_ERROR && buf_of(b)->mb == nil);
+    h_glGetBufferParameteriv(GL_ARRAY_BUFFER, 0x8764, &sz); assert(sz == 0);
+    h_glGetBufferParameteriv(GL_ARRAY_BUFFER, 0x8765, &usage); assert(usage == 0x88e4);
+    h_glGetBufferParameteriv(GL_ARRAY_BUFFER, 0x88bc, &mapped); assert(mapped == 0);
+    h_glGetBufferPointerv(GL_ARRAY_BUFFER, 0x88bd, &qptr); assert(qptr == NULL);
+    h_glBufferData(GL_ARRAY_BUFFER, 64, NULL, 0x88e8);
+    ptr = h_glMapBufferRange(GL_ARRAY_BUFFER, 16, 32, GL_MAP_WRITE_BIT); assert(ptr != NULL);
+    id<MTLBuffer> old_mb = buf_of(b)->mb;
+    h_glBufferData(GL_ARRAY_BUFFER, 8192, NULL, 0x88e0);   // larger reallocation
+    assert(h_glGetError() == GL_NO_ERROR && buf_of(b)->mb != old_mb);
+    h_glGetBufferParameteriv(GL_ARRAY_BUFFER, 0x8764, &sz); assert(sz == 8192);
+    h_glGetBufferParameteriv(GL_ARRAY_BUFFER, 0x88bc, &mapped); assert(mapped == 0);
+    h_glGetBufferPointerv(GL_ARRAY_BUFFER, 0x88bd, &qptr); assert(qptr == NULL);
+    ptr = h_glMapBuffer(GL_ARRAY_BUFFER, GL_WRITE_ONLY); assert(ptr != NULL);
+    id<MTLBuffer> same_mb = buf_of(b)->mb;
+    h_glBufferData(GL_ARRAY_BUFFER, 8192, NULL, 0x88e8);   // same-sized replacement (reuses MTLBuffer)
+    assert(h_glGetError() == GL_NO_ERROR && buf_of(b)->mb == same_mb);
+    h_glGetBufferParameteriv(GL_ARRAY_BUFFER, 0x88bc, &mapped); assert(mapped == 0);
+    h_glGetBufferPointerv(GL_ARRAY_BUFFER, 0x88bd, &qptr); assert(qptr == NULL);
+    ptr = h_glMapBuffer(GL_ARRAY_BUFFER, GL_WRITE_ONLY); assert(ptr != NULL);
+    h_glNamedBufferData(b, 8192, NULL, 0x88e4);   // DSA same-sized replacement
+    assert(h_glGetError() == GL_NO_ERROR);
+    h_glGetBufferParameteriv(GL_ARRAY_BUFFER, 0x88bc, &mapped); assert(mapped == 0);
+    h_glGetBufferPointerv(GL_ARRAY_BUFFER, 0x88bd, &qptr); assert(qptr == NULL);
+    ptr = h_glMapBuffer(GL_ARRAY_BUFFER, GL_WRITE_ONLY); assert(ptr != NULL);
+    h_glBufferData(GL_ARRAY_BUFFER, -16, NULL, 0x88e8); assert(h_glGetError() == GL_INVALID_VALUE);
+    h_glNamedBufferData(b, 128, NULL, 0x1234); assert(h_glGetError() == GL_INVALID_ENUM);
+    h_glNamedBufferData(b, -1, NULL, 0x88e8); assert(h_glGetError() == GL_INVALID_VALUE);
+    h_glBufferStorage(GL_ARRAY_BUFFER, 0, NULL, 0); assert(h_glGetError() == GL_INVALID_VALUE);
+    h_glNamedBufferStorage(b, -8, NULL, 0); assert(h_glGetError() == GL_INVALID_VALUE);
+    h_glGetBufferParameteriv(GL_ARRAY_BUFFER, 0x8764, &sz); assert(sz == 8192);
+    h_glGetBufferParameteriv(GL_ARRAY_BUFFER, 0x8765, &usage); assert(usage == 0x88e4);
+    h_glGetBufferParameteriv(GL_ARRAY_BUFFER, 0x88bc, &mapped); assert(mapped == 1);
+    h_glGetBufferPointerv(GL_ARRAY_BUFFER, 0x88bd, &qptr); assert(qptr == ptr);
+    h_glBufferStorage(GL_ARRAY_BUFFER, 128, NULL, 0);   // mutable -> immutable replacement
+    assert(h_glGetError() == GL_NO_ERROR && buf_of(b)->immutable == 1);
+    h_glGetBufferParameteriv(GL_ARRAY_BUFFER, 0x8764, &sz); assert(sz == 128);
+    h_glGetBufferParameteriv(GL_ARRAY_BUFFER, 0x88bc, &mapped); assert(mapped == 0);
+    h_glGetBufferPointerv(GL_ARRAY_BUFFER, 0x88bd, &qptr); assert(qptr == NULL);
+    ptr = h_glMapBuffer(GL_ARRAY_BUFFER, GL_WRITE_ONLY); assert(ptr != NULL);
+    h_glBufferData(GL_ARRAY_BUFFER, 256, NULL, 0x88e4); assert(h_glGetError() == GL_INVALID_OPERATION);
+    h_glNamedBufferData(b, 0, NULL, 0x88e4); assert(h_glGetError() == GL_INVALID_OPERATION);
+    h_glBufferStorage(GL_ARRAY_BUFFER, 256, NULL, 0); assert(h_glGetError() == GL_INVALID_OPERATION);
+    h_glNamedBufferStorage(b, 256, NULL, 0); assert(h_glGetError() == GL_INVALID_OPERATION);
+    h_glGetBufferParameteriv(GL_ARRAY_BUFFER, 0x8764, &sz); assert(sz == 128);
+    h_glGetBufferParameteriv(GL_ARRAY_BUFFER, 0x88bc, &mapped); assert(mapped == 1);
+    h_glGetBufferPointerv(GL_ARRAY_BUFFER, 0x88bd, &qptr); assert(qptr == ptr);
+    h_glUnmapBuffer(GL_ARRAY_BUFFER);
+    GLuint b2 = 0; h_glCreateBuffers(1, &b2);
+    h_glNamedBufferData(b2, 64, NULL, 0x88e4);
+    assert(h_glMapNamedBuffer(b2, GL_WRITE_ONLY) != NULL && buf_of(b2)->mapped == 1);
+    h_glNamedBufferStorage(b2, 128, NULL, 0);
+    assert(h_glGetError() == GL_NO_ERROR && buf_of(b2)->mapped == 0 && buf_of(b2)->map_ptr == NULL);
+    h_glDeleteBuffers(1, &b2);
     h_glBindBuffer(GL_ARRAY_BUFFER, 0);
     h_glDeleteBuffers(1, &b); assert(!h_glIsBuffer(b));
 
@@ -3455,6 +3584,7 @@ int main(int argc, char **argv) {
     if (!cpu) test_literal_stride_fetch();
     test_uniform_buffer();
     test_compressed_arrays();
+    test_teximage3d_mipmaps();
     test_dsa();
     test_doom3();
     test_packed_uploads();
