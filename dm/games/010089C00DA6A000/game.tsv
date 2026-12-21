@@ -57,7 +57,8 @@ render_scale	0.60
 # at launch without a rebuild (README.md "Frame rate").
 fps_target	60
 # The updates do not wait for the presents, so holding late frames only paces the screen (Age of Calamity).
-fps_hold	off
+fps_hold	on
+op_mode	handheld
 # KTGL binds whole mesh pools and its soldiers' attributes feed integer shader inputs (Age of Calamity: millions of
 # vertices a frame over the bound ranges); only over the vertices each draw reads.
 
