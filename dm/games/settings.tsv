@@ -22,6 +22,7 @@ DM_VARIABLE_STEP	toggle	-	0	fixups:FRAME_STEP_VARIABLE	游戏	可变帧率	按�
 DM_FRAMEGEN	toggle	-	0	gfxapi:nvn	游戏	插帧	游戏以 30 帧绘制时，在每两次呈现之间合成一帧，显示 60 帧。比真 60 帧更省电、发热更低，但输入延迟比真 60 帧高，快速运动可能拖影。	needs=DM_FPS_TARGET=30
 DM_DYNAMIC_RESOLUTION	toggle	-	0	fixups:DYNAMIC_RESOLUTION	游戏	动态分辨率	让游戏在负载高时自动降低分辨率。关闭则为所选主机模式保持全分辨率。
 DM_RENDER_SCALE	range	0.5:1.0:0.05	DM_GAME_RENDER_SCALE	fixups:RENDER_SCALE	游戏	渲染比例	高于 100% 为超采样（仅部分游戏提供），画面更细腻但更耗 GPU 并增加发热。	level=basic
+DM_DYN_SCALE	choice	off=关闭,low=低,medium=中,high=高	DM_GAME_DYN_SCALE	fixups:DYN_SCALE	游戏	宿主动态分辨率	负载高时自动降低渲染比例保帧率，负载低时回到所选渲染比例。档位越高下限越低（低 70%、中 55%、高 40%），重场景更稳，画面变化也越明显。
 DM_SMAA	choice	off=关闭,medium=中,high=高	off	gfxapi:nvn	游戏	抗锯齿（SMAA）	会占用更多 GPU 时间，并可能增加发热。
 DM_WIDE_RT	toggle	-	1	fixups:SCREEN_ASPECT	游戏	宽屏渲染目标	把内部渲染目标同步加宽到宽屏尺寸，避免边缘裁剪；关闭后仅靠游戏自身的宽屏尺寸。
 DM_OPMODE	choice	1=底座模式,0=掌机模式	DM_GAME_OPMODE	always	游戏	主机模式		level=basic
@@ -84,6 +85,7 @@ DM_PSO_MTL4	toggle	-	1	gfxapi:nvn	性能	Metal 4 管线	会保留管线库，占
 DM_PSO_PREBUILD	toggle	-	1	gfxapi:nvn	性能	管线预编译	首次启动需等待几分钟，仅一次。	needs=DM_PSO_MTL4=1
 DM_PSO_WARM_MAX	choice	0=无限制,3000=3000,6000=6000,12000=12000,20000=20000,30000=30000	0	gfxapi:nvn	性能	启动着色器上限	限制首帧前预先准备的着色器数量（本机列表优先预热；即使选无限制，内存上限仍可能让预热提前停止）。数值越小启动越快、占内存越少，但游玩中编译着色器越多。
 DM_NVN_ENC_THREAD	toggle	-	1	gfxapi:nvn	性能	编码线程
+DM_MIP_MIN_LOD	choice	0=关闭,0.5=轻,1=中,1.5=强	DM_GAME_MIP_MIN_LOD	DM_GAME_MIP_MIN_LOD!=0	性能	纹理采样钳制	限制纹理采样用到的最细层级，减少显存带宽占用。档位越高越省带宽，近处纹理也越糊。
 DM_FPS_HOLD	toggle	on/off	DM_GAME_FPS_HOLD	DM_GAME_FPS_TARGET!=0	性能	延迟时保持帧
 DM_METAL_HUD	toggle	-	0	always	性能	性能 HUD
 DM_WINDOW_TOP	toggle	-	0	platform:mac	游戏	窗口置顶	让游戏窗口保持在其他窗口之上。

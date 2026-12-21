@@ -138,6 +138,7 @@ def rows():
     """(table text, rows without a meaning or with an unknown class, names the docs quote that nothing reads)"""
     reads, docs = scan()
     player = {l.split('\t')[0] for l in (REPO / 'dm/games/settings.tsv').read_text().split('\n') if l.startswith('DM_')}
+    for n in player: reads.setdefault(n, set())   # a launcher setting is a switch even when the host reads it by a formatted name (DM_CHEAT_SLOT<n>) or through the state page (DM_VARIABLE_STEP): its row is kept, class player
     kept = {}
     if TABLE.exists():
         for l in TABLE.read_text().split('\n'):

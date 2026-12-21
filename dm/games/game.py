@@ -248,6 +248,10 @@ def header_one(g):
     if g.get('pso_gpu', ''): print(f'{g.id}: pso_gpu is ignored: iOS offline pipeline archives are selected by --gpu / DM_PSO_GPUS (default none)', file=sys.stderr)
     rs = g.get('render_scale', '1.0')   # the render scale the game was tested with (the launcher's Render scale default, DM_RENDER_SCALE; only offered with a render scale stub): 0.5 to 1.0 in 0.05 steps, 1.0 = the game's own size
     if not re.fullmatch(r'0\.(5\d|6\d|7\d|8\d|9\d)|1\.0', rs) or round(float(rs) * 20) != float(rs) * 20: sys.exit(f'{g.id}: render_scale must be 0.5 to 1.0 in 0.05 steps: {rs}')
+    ds = g.get('dyn_scale', 'off')   # the host dynamic resolution's tested default (the launcher's DM_DYN_SCALE; only offered with a DYN_SCALE build): off / low / medium / high, the scale's floor and GPU budget (hle_nvn.c dyn_scale_tick); render_scale is its ceiling
+    if ds not in ('off', 'low', 'medium', 'high'): sys.exit(f'{g.id}: dyn_scale must be off, low, medium or high: {ds}')
+    mml = g.get('mip_min_lod', '0')   # the sampler minimum-LOD clamp's tested default (the launcher's DM_MIP_MIN_LOD; nvn_mtl.m samp_by_id): 0 = the game's sampler LOD range
+    if mml not in ('0', '0.5', '1', '1.5'): sys.exit(f'{g.id}: mip_min_lod must be 0, 0.5, 1 or 1.5: {mml}')
     if g.get('enc_thread', ''): print(f'{g.id}: enc_thread is ignored: Metal encoding runs on its own thread for every game (DM_NVN_ENC_THREAD=0 turns it off)', file=sys.stderr)   # a profile written before the key went (a build folder's derived one)
     cp = g.get('core_preempt', 'off')   # same-core preemption approximation (hle_thread.c): on / off
     if cp not in ('on', 'off'): sys.exit(f'{g.id}: core_preempt must be on or off: {cp}')
@@ -333,6 +337,8 @@ def header_one(g):
          f'#define DM_GAME_UE_FPS_CVAR {q(ufc)}',
          f'#define DM_GAME_PRESENT_SNAP {int(ps == "on")}',
          f'#define DM_GAME_RENDER_SCALE {rs}',
+         f'#define DM_GAME_DYN_SCALE {ds}',
+         f'#define DM_GAME_MIP_MIN_LOD {mml}',
          *([f'#define DM_GAME_SHARED_FONT_TTF {int(sf == "ttf")}'] if g.get('shared_font', '') else []),   # without the key the host decides by the SDK version (hle_sdk16.c)
          f'#define DM_GAME_PAD_LAYOUT {("simple", "full", "touch").index(pl)}',
          f'#define DM_GAME_OPMODE {int(om == "console")}',

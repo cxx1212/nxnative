@@ -45,7 +45,14 @@ render_base	1600x900 1600x900
 # 44-48 fps (GPU p50 16.5 ms, spikes to 78 ms, submit p95 16 ms) and even the 30 fps cap dropped 29-41% of frames;
 # 0.75 renders 1200x675 (56% of the pixels). MTL4 pipelines on: the pipeline archive and hybrid pipelines (v1
 # shipped the launcher default off, as Mario Wonder's final3 did)
-render_scale	0.60
+render_scale	0.75
+# The crowd battles' cost varies by the second (effect bursts measure GPU p95 35-69 ms against a 10-16 ms median), so
+# no fixed scale both holds 60 fps through a burst and keeps quiet scenes sharp: the host dynamic resolution holds
+# the scale at 0.75 in quiet frames and steps it to the 0.40 floor (0.27 with the game's 0.68 tier) through bursts,
+# against a GPU budget of 65% of the 16.7 ms frame (the submit takes most of the rest). The sampler clamp cuts the
+# texture bandwidth the bursts' overdraw reads
+dyn_scale	high
+mip_min_lod	0.5
 
 # ---- Presentation ----
 # The Switch version steps its game a fixed amount per update at 30 fps in battle: a KIDS task waits out 1/30 s and

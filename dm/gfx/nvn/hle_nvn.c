@@ -3370,6 +3370,66 @@ void nvn_gpu_recent(double *avg, double *p95, unsigned *n) {
     qsort(v, c, sizeof *v, dcmp); *n = c; *avg = c ? s / c : -1; *p95 = c ? v[(c * 95) / 100 < c ? (c * 95) / 100 : c - 1] : -1;
 }
 static int dcmp(const void *a, const void *b) { double x = *(const double *)a, y = *(const double *)b; return (x > y) - (x < y); }
+// Host dynamic resolution (DM_DYN_SCALE): the host holds the render scale (state +0x10, the loader's DM_RENDER_SCALE) to a GPU-time budget, stepping it
+// down when the measured GPU time misses the budget and back up when there is headroom, so a scene whose cost varies (a crowd battle's effect bursts)
+// renders at the player's scale in quiet frames and at a smaller size through the bursts instead of dropping frames at one fixed size. The feedback is
+// the per-frame GPU time the present already samples (mtl_gpu_ms, 8 frames late): the p90 of the last 30 samples, judged every 15 presents against a
+// budget of a fraction of the frame time at the current cap (the rest of the frame is the submit and CPU work the GPU time does not cover). Steps are
+// 0.05 (0.10 when the p90 is past 1.6 budgets, so a burst reaches the floor in a few evaluations), a step up needs two consecutive evaluations under
+// 0.85 budgets, and applied changes are at least 30 presents apart, so the game's render targets rebuild at most twice a second. The scale's ceiling
+// is the player's render scale (the loader's state +0x10 when the controller starts); the floor and budget come from DM_DYN_SCALE: low (0.70, 80%),
+// medium (0.55, 72%), high (0.40, 65%), or a floor of 0.35 to 0.95 at 72%. At the floor with the budget still missed for two evaluations the
+// controller also sets the tier override (state +0x44) to 0.68, the game's own coarsest view-scale tier, extending the range to floor x 0.68; it
+// releases under 0.7 budgets, where the floor alone fits again. Only a build with a render-scale stub runs it (dm_render_scale_stub); the factor reaches the game through the stub,
+// at once for a build with a dynamic-resolution apply stub (the DYN_SCALE capability), else at the game's next size update. Off keeps the loader's
+// fixed scale whole.
+#define DYN_N 30
+static struct { int init, on, under, over_floor, tier, nlog; double floor_, frac, ceil, cur, w[DYN_N]; unsigned wn, wi; uint64_t last_eval, last_apply; } g_dyn;
+static void dyn_scale_init(void) {
+    g_dyn.init = 1;
+    const char *e = getenv("DM_DYN_SCALE");
+    if (!e || !*e || !strcmp(e, "off") || !strcmp(e, "0")) return;
+    if (!dm_fps_state || !dm_render_scale_stub()) { LOG("[nvn] host dynamic resolution off: this build has no render scale stub (DM_DYN_SCALE=%s)", e); return; }
+    if (!strcmp(e, "low")) { g_dyn.floor_ = 0.70; g_dyn.frac = 0.80; }
+    else if (!strcmp(e, "medium")) { g_dyn.floor_ = 0.55; g_dyn.frac = 0.72; }
+    else if (!strcmp(e, "high")) { g_dyn.floor_ = 0.40; g_dyn.frac = 0.65; }
+    else { char *end; double v = strtod(e, &end); if (end == e || *end || !(v >= 0.35 && v <= 0.95)) { LOG("[RED] DM_DYN_SCALE=%s: must be off, low, medium, high or a floor scale of 0.35 to 0.95; keeping the fixed render scale", e); return; } g_dyn.floor_ = v; g_dyn.frac = 0.72; }
+    uint32_t b = __atomic_load_n((const uint32_t *)(dm_fps_state + 0x10), __ATOMIC_RELAXED); float sc; memcpy(&sc, &b, sizeof sc);
+    g_dyn.ceil = sc > 0 ? sc : 1.0; g_dyn.cur = g_dyn.ceil;
+    if (g_dyn.floor_ > g_dyn.ceil) g_dyn.floor_ = g_dyn.ceil;
+    g_dyn.on = 1;
+    LOG("[nvn] host dynamic resolution on (DM_DYN_SCALE=%s: scale %.2f to %.2f, GPU budget %.0f%% of the frame time)", e, g_dyn.floor_, g_dyn.ceil, g_dyn.frac * 100);
+}
+static void dyn_scale_put(double v, uint64_t f, double p90, double budget) {
+    float fv = (float)v; uint32_t b; memcpy(&b, &fv, sizeof b); __atomic_store_n((uint32_t *)(dm_fps_state + 0x10), b, __ATOMIC_RELAXED);
+    if (g_dyn.nlog++ < 100) LOG("[nvn] host dynamic resolution: scale %.2f -> %.2f at present %llu (GPU p90 %.1f ms, budget %.1f)", g_dyn.cur, v, (unsigned long long)f, p90, budget);
+    g_dyn.cur = v; g_dyn.last_apply = f;   // the double grid value, not the float's: the floor test compares against it
+}
+static void dyn_scale_tick(uint64_t f, int cap, double gpu_ms) {
+    if (!g_dyn.init) dyn_scale_init();
+    if (!g_dyn.on) return;
+    g_dyn.w[g_dyn.wi++ % DYN_N] = gpu_ms; g_dyn.wn++;
+    if (g_dyn.wn < DYN_N || f - g_dyn.last_eval < 15) return;
+    g_dyn.last_eval = f;
+    double v[DYN_N]; memcpy(v, g_dyn.w, sizeof v); qsort(v, DYN_N, sizeof *v, dcmp);
+    double p90 = v[26], budget = g_dyn.frac * 1000.0 / (cap > 0 ? cap : 30);
+    // The tier override: at the floor and still over budget twice running, the game's coarsest tier extends the range; released well under budget
+    if (g_dyn.cur <= g_dyn.floor_ + 1e-9 && p90 > budget) {
+        if (++g_dyn.over_floor >= 2 && !g_dyn.tier) { g_dyn.tier = 1; float t = 0.68f; uint32_t b; memcpy(&b, &t, sizeof b); __atomic_store_n((uint32_t *)(dm_fps_state + 0x44), b, __ATOMIC_RELAXED);
+            if (g_dyn.nlog++ < 100) LOG("[nvn] host dynamic resolution: game tier 0.68 at present %llu (GPU p90 %.1f ms, budget %.1f)", (unsigned long long)f, p90, budget); }
+    } else if (p90 < 0.7 * budget && g_dyn.tier) { g_dyn.tier = 0; g_dyn.over_floor = 0; __atomic_store_n((uint32_t *)(dm_fps_state + 0x44), 0, __ATOMIC_RELAXED);
+        if (g_dyn.nlog++ < 100) LOG("[nvn] host dynamic resolution: game tier released at present %llu (GPU p90 %.1f ms, budget %.1f)", (unsigned long long)f, p90, budget); }
+    else if (p90 <= budget) g_dyn.over_floor = 0;
+    double step = 0;
+    if (p90 > budget) { step = p90 > 1.6 * budget ? -0.10 : -0.05; g_dyn.under = 0; }
+    else if (p90 < 0.85 * budget) { if (++g_dyn.under >= 2) step = 0.05; }   // 0.85, not Android's 0.7: a 0.05 step moves the GPU by under 0.15 budgets here, so the narrower deadband settles nearer the budget without oscillating, and recovery from a burst does not stop a step early
+    else g_dyn.under = 0;
+    if (!step) return;
+    double nv = g_dyn.cur + step; nv = nv < g_dyn.floor_ ? g_dyn.floor_ : nv > g_dyn.ceil ? g_dyn.ceil : nv; nv = (double)(int)(nv * 20 + 0.5) / 20;   // the 0.05 grid the render scale setting steps by
+    if (nv == g_dyn.cur || f - g_dyn.last_apply < 30) return;   // at most one applied change per 30 presents: the game's targets rebuild then
+    if (step > 0) g_dyn.under = 0;
+    dyn_scale_put(nv, f, p90, budget);
+}
 // Power over the window since the last summary, for the whole process: CPU energy (task_energy in nJ, Apple silicon), CPU time (100% = one core) and the share of it on performance cores,
 // wakeups per second (interrupt / out of platform idle), GPU time per second (task_gpu_utilisation), thermal state, and the guest threads that yielded most (hle_thread.c);
 // then render-target traffic per frame (attachment load / store bytes, passes that load and store everything, unwritten attachment stores saved) and guest-thread CPU by Switch priority
@@ -4363,7 +4423,7 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
         trow(f, "@drawable_ms", mtl_drawable_ns_take() / 1e6);
         trow(f, "@sub_wall_ms", atomic_exchange(&g_sub_wall_ns, 0) / 1e6); trow(f, "@sub_cpu_ms", atomic_exchange(&g_sub_cpu_ns, 0) / 1e6); trow(f, "@sub_instr", (double)atomic_exchange(&g_sub_instr, 0));
     } else { atomic_store(&g_nvn_ns, 0); atomic_store(&g_acq_wait_ns, 0); atomic_store(&g_pq_wait_ns, 0); }
-    if (f >= 8) { double g = mtl_gpu_ms(f - 8); if (g >= 0) { tpush(3, g); trow(f - 8, "@gpu_ms", g); g_hr[g_hn++ % HRN] = g; }   // GPU time is taken 8 frames late (already completed)
+    if (f >= 8) { double g = mtl_gpu_ms(f - 8); if (g >= 0) { tpush(3, g); trow(f - 8, "@gpu_ms", g); g_hr[g_hn++ % HRN] = g; dyn_scale_tick(f, c, g); }   // GPU time is taken 8 frames late (already completed)
         { lf_rec *r = &g_lf[(f - 8) % LFN]; if (g >= 0 && r->f == f - 8) mtl_ab_gpu(f - 8, g, r->fr); }   // DM_AB phases
         { lf_rec *r = &g_lf[(f - 8) % LFN];   // long-frame log (on by default, DM_LONGFRAME=0 turns it off): a line is printed only when the whole frame > 20 ms or GPU > 16.7 ms, and it is clearly above recent conditions
           static int on = -1; if (on < 0) { const char *e = getenv("DM_LONGFRAME"); on = !(e && !strcmp(e, "0")); }
