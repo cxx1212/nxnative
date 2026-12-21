@@ -153,7 +153,6 @@ typedef struct {
     uint32_t step_max;         // the largest step the frame step stubs give the game (the fixups table's STEP_MAX, patch_nso.py ctx.step_max); 0 = FSTEP_MAX
     uint32_t render_scale_max; // a render-scale stub's largest scale (the fixups table's RENDER_SCALE, patch_nso.py): DM_RENDER_SCALE is held to it; 0 = no such stub
     int fstep_t120;            // the frame step stub takes its step in ticks of 1/120 s (the FRAME_STEP_120 capability: state +0x38 120, and 40 fps)
-    int fstep_variable;        // the rewritten main consumes elapsed-time steps at the 60 fps target
     uint32_t cheat_stubs;      // the build carries build-time stubs for the launcher's cheat switches (the WONDER_CHEATS fixup): the host writes DM_CHEAT_SLOT1..8 to the state page +0xc0.. and the cheat VM leaves those cheats to their stubs
     uint64_t widen_slots_off;  // a slot block in the writable page after the key page for the wider screen's replacement values (the WIDEN_SLOTS fixup; Super Mario Bros. Wonder's sdk display sizes): the host writes them there; 0 = none
     uint64_t cheat_page_off;   // a 32-bit ARM module's build-time cheat flag page (the CHEAT_PAGE fixup): the host writes DM_CHEAT_SLOT1.. there at game start; 0 = none
