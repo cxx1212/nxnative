@@ -338,6 +338,8 @@ void mtl_set_samp_pool_n(int n);                           // Sampler descriptor
 void mtl_set_frame(uint64_t f);
 void mtl_ub_present(double iv_ms);   // Same-process alternating measurement (DM_NVN_UB): the present thread reports the actual present interval every frame
 double mtl_gpu_ms(uint64_t f);
+double mtl_fg_gpu_ms(void);   // frame generation's synthesis GPU time per generated frame, smoothed (nvn_fg.inc; 0 while it makes none): the dynamic resolution deducts it from its budget (hle_nvn.c dyn_scale_tick)
+double dm_dyn_ceiling(void);   // hle_nvn.c: the player's render scale (the dynamic resolution's ceiling while it runs, else the state page's +0x10; 1.0 when the build has none): frame generation sizes its synthesis by it (nvn_fg.inc)
 void mtl_ab_gpu(uint64_t f, double gpu_ms, double frame_ms);   // DM_AB phases (nvn_mtl.m)
 void xv_test_counts(int *dc, int *viol);
 int mtl_gpu_span(uint64_t f, uint64_t *t0, uint64_t *t1);   // The frame's earliest GPUStart / latest GPUEnd (mach absolute time, ns); returns 0 if not all complete or there is no GPU time

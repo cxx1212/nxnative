@@ -29,7 +29,7 @@ static int fg_write_fmt(MTLPixelFormat f) {
            f == MTLPixelFormatRGB10A2Unorm || f == MTLPixelFormatBGR10A2Unorm || f == MTLPixelFormatRG11B10Float || f == MTLPixelFormatRGBA32Float;
 }
 
-// Optional fixed scale factor (0.5..1.0) applied to snapshot and generated picture size (0 = use shown size).
+// Optional fixed scale factor (0.5..1.0) applied to snapshot and generated picture size (0 = follow the render scale, below).
 static double fg_fixed_scale(void) {
     static double v = -1; if (v >= 0) return v;
     const char *e = getenv("DM_FRAMEGEN_SCALE"); double x = e && *e ? atof(e) : 0;
@@ -39,10 +39,28 @@ static double fg_fixed_scale(void) {
     return v;
 }
 
+// The scale the snapshot and the generated picture are made at, as a share of the shown size. Unset, it follows the player's render scale
+// (dm_dyn_ceiling: the dynamic resolution's ceiling, so its steps do not resize the ring and reset the history): a game rendering at 0.60
+// into a 1920x1080 swapchain synthesizes at 1152x648, not at the swapchain's size. Synthesizing at shown size cost a crowd battle
+// 16-19 ms of GPU per generated frame on an iPhone 15 Pro (Pirate Warriors 4 at render scale 0.60, 2026-12-23), half the 30 fps frame
+// budget on top of the game's own GPU time, and the tail dropped below the 30 fps base the generation stands on; at the render size the
+// same work is the area share of it. The presented picture is upscaled from the snapshot either way (the standard present, or MetalFX
+// when the player picks it), so the generated frame's softness matches the real frames'. DM_FRAMEGEN_SCALE=1 keeps shown size.
+static double fg_follow_scale(void) {
+    double f = fg_fixed_scale(); if (f > 0) return f;
+    static double v = -1; if (v >= 0) return v;
+    double c = dm_dyn_ceiling();
+    v = c >= 0.4 && c < 0.95 ? c : 0;
+    if (v) MLOG("frame generation: snapshot and generated frames scaled to %.2f of shown size (the render scale; DM_FRAMEGEN_SCALE overrides)", v);
+    return v;
+}
+
 // Timing and statistics state
 static id<MTL4CounterHeap> g_fg_heap;
 static id<MTLBuffer> g_fg_tsbuf;   // 8 bytes: 4-byte copy around timestamp writes (a timestamp in an empty encoder reads 0)
 static double g_fg_gpu_last;
+static _Atomic double g_fg_gpu_ema;   // synthesis GPU ms per generated frame, smoothed: the dynamic resolution deducts it from its budget (hle_nvn.c)
+double mtl_fg_gpu_ms(void) { return atomic_load_explicit(&g_fg_gpu_ema, memory_order_relaxed); }
 static uint64_t g_fg_seq;
 static int g_fg_warm;
 static uint64_t g_fg_made, g_fg_resets;
@@ -63,6 +81,7 @@ static void fg_ensure_heap(void) {
 
 static void fg_gpu_note(double s, NSUInteger w, NSUInteger h) {
     g_fg_gpu_last = s;
+    if (s > 0 && s < 1) { double e = atomic_load_explicit(&g_fg_gpu_ema, memory_order_relaxed); atomic_store_explicit(&g_fg_gpu_ema, e > 0 ? e * 0.9 + s * 100.0 : s * 1e3, memory_order_relaxed); }
     static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER; static double v[600]; static int n;
     if (!(s > 0 && s < 1)) return;
     pthread_mutex_lock(&mu);
@@ -80,7 +99,7 @@ static int fg_shown_size(NSUInteger cw, NSUInteger ch, NSUInteger *tw, NSUIntege
     CAMetalLayer *layer = (__bridge CAMetalLayer *)front_metal_layer(); if (!layer || !cw || !ch) return 0;
     CGSize ds = layer.drawableSize; if (ds.width < 16 || ds.height < 16) return 0;
     double s = fmin(fmin(ds.width / cw, ds.height / ch), 1.0);
-    double f = fg_fixed_scale();
+    double f = fg_follow_scale();
     if (f > 0) s *= f;
     if (!(s < 0.95) || s < 0.25) return 0;
     *tw = MAX((NSUInteger)lround(cw * s), 16); *th = MAX((NSUInteger)lround(ch * s), 16); return 1;

@@ -41,17 +41,24 @@ sys_resource	0x0
 # times its own scale (1.0 / 0.8 / 0.68; patches.py render scale stub at the scale setter, main+0x49bd40). The iPhone
 # sessions measured 1600x900 render targets in both modes, so the base is the same docked and handheld
 render_base	1600x900 1600x900
-# Tested defaults for this game (iPhone 15 Pro first test, 2026-12-21): at render scale 1.0 the crowd battles ran
-# 44-48 fps (GPU p50 16.5 ms, spikes to 78 ms, submit p95 16 ms) and even the 30 fps cap dropped 29-41% of frames;
-# 0.75 renders 1200x675 (56% of the pixels). MTL4 pipelines on: the pipeline archive and hybrid pipelines (v1
-# shipped the launcher default off, as Mario Wonder's final3 did)
-render_scale	0.75
+# Tested defaults for this game (iPhone 15 Pro, 2026-12-21 to 23): at render scale 1.0 the crowd battles ran
+# 44-48 fps (GPU p50 16.5 ms, spikes to 78 ms, submit p95 16 ms) and even the 30 fps cap dropped 29-41% of frames.
+# The crowd tail's real cost (GPU p50 23.4 ms at the dynamic floor, thermal state 2 sustained) puts a held native
+# 60 out of reach on this phone, so the tested route is a 30 fps base with frame generation showing 60 (framegen
+# below, fps_target 30): 0.60 renders 960x540 and is the dynamic resolution's ceiling. MTL4 pipelines on: the
+# pipeline archive and hybrid pipelines (v1 shipped the launcher default off, as Mario Wonder's final3 did)
+render_scale	0.60
 # The crowd battles' cost varies by the second (effect bursts measure GPU p95 35-69 ms against a 10-16 ms median), so
-# no fixed scale both holds 60 fps through a burst and keeps quiet scenes sharp: the host dynamic resolution holds
-# the scale at 0.75 in quiet frames and steps it to the 0.40 floor (0.27 with the game's 0.68 tier) through bursts,
-# against a GPU budget of 65% of the 16.7 ms frame (the submit takes most of the rest). The sampler clamp cuts the
-# texture bandwidth the bursts' overdraw reads
+# no fixed scale both holds the base rate through a burst and keeps quiet scenes sharp: the host dynamic resolution
+# holds the scale at the 0.60 ceiling in quiet frames and steps it to the 0.40 floor (0.27 with the game's 0.68 tier)
+# through bursts, against a GPU budget of 65% of the frame time less frame generation's synthesis share (hle_nvn.c
+# dyn_scale_tick). The sampler clamp cuts the texture bandwidth the bursts' overdraw reads
 dyn_scale	high
+# Frame generation on by default with the 30 fps target: the crowd tail cannot hold a native 60 on the iPhone 15 Pro
+# (above), and the synthesized halfway frame shows 60 at a 30 fps base. Synthesis runs at the render scale, not the
+# swapchain's 1920x1080 (nvn_fg.inc fg_follow_scale; at shown size it cost 16-19 ms of GPU per generated frame in the
+# crowd tail and pulled the base rate under 30)
+framegen	on
 mip_min_lod	1
 # MetalFX present costs GPU time every frame and the crowd battles are attachment-bound: the standard present is
 # the tested default (the merged build's MetalFX-on sessions measured GPU p50 17-28 ms in crowds; off is the fix build's default)
@@ -72,8 +79,10 @@ pv_mesh	off
 # selects the game's 60 Hz mode the way Persona 5 Strikers does, gated on this target: at 60 the battle scenes keep
 # the 60 Hz mode and the KIDS task steps a fixed 1/60; at 30 the game's own instructions run and the original timing
 # is kept whole. The launcher's frame-rate choice (DM_FPS_TARGET) overrides this default, so 60 switches back to 30
-# at launch without a rebuild (README.md "Frame rate").
-fps_target	60
+# at launch without a rebuild (README.md "Frame rate"). The tested default is 30 with frame generation (above):
+# the crowd tail's GPU cost and the phone's thermal wall do not hold a native 60 (2026-12-22/23 sessions), and the
+# launcher's 60 remains one switch away for quieter scenes
+fps_target	30
 # The updates do not wait for the presents, so holding late frames only paces the screen (Age of Calamity).
 fps_hold	on
 op_mode	handheld

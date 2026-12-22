@@ -58,11 +58,14 @@ def frame_step(ctx):
     # crowd entity whose B is another kind carries no side object at +0xf0 and the old guard's garbage byte (or a
     # small non-pointer link) sent the stub down the no-cheat path. The primary chain now checks that kind byte, and
     # slots 1/2 fall back to the chain the game's damage code itself uses (main+0x1dc60: [[x21+0x10]+0x118] -> +0xf0
-    # -> +0x232, null-checked), which reaches the side for hit contexts the primary chain misses. A link that is
+    # -> +0x232, null-checked), which reaches the side for hit contexts the primary chain misses. Slots 5/6 (the shield
+    # and dizziness hooks, x19 context) mirror that fallback on [x19+0x10] with the kind test added: their primary chain
+    # read bad-link on every trigger on device (2026-12-22/23) and no read in either hook function confirms what +0x10
+    # holds there, so a mirrored link of the wrong kind walks no further and the counters say which path ran. A link that is
     # still bad runs the body's own no-cheat path. Each outcome bumps its state-page counter (applied / fallback /
     # bad-link), so the next device log shows which path each cheat took. The side test itself (ldrb + cmp) is the
     # cave's, unchanged.
-    def side(st, null_label, reg=0, base=21, words=(0xF94006A0, 0xF9415800, 0xF9408C00, 0xF9407800, 0x3948C800, 0x7100001F), slot=0, fallback=False):
+    def side(st, null_label, reg=0, base=21, words=(0xF94006A0, 0xF9415800, 0xF9408C00, 0xF9407800, 0x3948C800, 0x7100001F), slot=0, fallback=False, fb_kind=False):
         fb = 'fb' if fallback else ('bad' if slot else null_label)
         def guard(r, to):   # a missing link reads as 0 or a small non-pointer (0xff00 seen on device): anything under 1 MB is no object here
             st.w(0xF1000000 | (1 << 22) | (0x100 << 10) | (r << 5) | 31)   # cmp x{r}, #0x100000
@@ -82,7 +85,8 @@ def frame_step(ctx):
         if fallback:
             st.b('side_ok')
             st.label('fb')
-            st.w(ldrx(reg, base, 0x10)); guard(reg, 'bad')          # [x21+0x10]: the damage code's own context object (main+0x38400)
+            st.w(ldrx(reg, base, 0x10)); guard(reg, 'bad')          # [x21+0x10]: the damage code's own context object (main+0x38400); slots 5/6 mirror it on their x19 context, whose +0x10 no read in either hook function confirms, so their fallback also takes the kind test below
+            if fb_kind: st.w(ldrb(17, reg, 6)); st.w(CMPW(17, 1)); st.bcond(8, 'bad')   # not a side-carrying kind: the mirrored link is not the damage context, walk no further
             st.w(ldrx(reg, reg, 0x118)); guard(reg, 'bad')
             st.w(ldrx(reg, reg, 0xF0)); guard(reg, 'bad')
             st.w(ldrb(reg, reg, 0x232))
@@ -115,15 +119,15 @@ def frame_step(ctx):
           'cheat (launcher switch 3): stamina stays full: the getter also writes the max ([x8+0x48]) back to the current value ([x8+0x44])')
     cheat(4, 0x3E2B4, '2018201e', [0xBD401901, 0xBD001D01, 0x1E201820],
           'cheat (launcher switch 4): special gauge full: the gauge ratio getter writes the max ([x8+0x18]) to the current value ([x8+0x1c]) first')
-    def body5(st):   # one-hit break: on the enemy side the shield damage becomes the shield max
-        side(st, 'done', reg=20, base=19, words=(0xF9400674, 0xF9415A94, 0xF9408E94, 0xF9407A94, 0x3948CA94, 0x7100029F), slot=5)
+    def body5(st):   # one-hit break: on the enemy side the shield damage becomes the shield max (fallback as slots 1/2, kind-checked: every trigger read bad-link on device while the primary chain alone carried it, 2026-12-22/23)
+        side(st, 'done', reg=20, base=19, words=(0xF9400674, 0xF9415A94, 0xF9408E94, 0xF9407A94, 0x3948CA94, 0x7100029F), slot=5, fallback=True, fb_kind=True)
         st.bcond(0, 'done')                    # player side: no cheat
         st.w(0x1E204008)                       # fmov s8, s0
         st.label('done'); st.w(0x1E283821)     # fsub s1, s1, s8 (the hook's own instruction)
     cheat(5, 0x375A4, '2138281e', body5,
           'cheat (launcher switch 5): one-hit break: on the enemy side the shield damage becomes the shield max (s8 = s0) before fsub; a null side-chain link runs fsub unchanged', save_x20=True)
-    def body6(st):   # enemy dizziness does not recover: the decay fsub runs only on the player's side (its cave reads the side through x19)
-        side(st, 'run', base=19, words=(0xF9400660, 0xF9415800, 0xF9408C00, 0xF9407800, 0x3948C800, 0x7100001F), slot=6); st.bcond(1, 'done')   # enemy side: skip the decay
+    def body6(st):   # enemy dizziness does not recover: the decay fsub runs only on the player's side (its cave reads the side through x19; fallback as slot 5)
+        side(st, 'run', base=19, words=(0xF9400660, 0xF9415800, 0xF9408C00, 0xF9407800, 0x3948C800, 0x7100001F), slot=6, fallback=True, fb_kind=True); st.bcond(1, 'done')   # enemy side: skip the decay
         st.label('run'); st.w(0x1E213800)      # fsub s0, s0, s1 (the hook's own instruction; also the null-link path)
         st.label('done')
     cheat(6, 0x3A314, '0038211e', body6,
