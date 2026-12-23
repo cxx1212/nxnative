@@ -606,6 +606,7 @@ static void read_layout(module_t *m, const char *dir) {
         else if (!strcmp(key, "CHEAT_COUNT")) m->cheat_count = (uint32_t)v;
         else if (!strcmp(key, "LM2_CHEATS")) m->cheat_stubs = (uint32_t)v;
         else if (!strcmp(key, "OPW4_CHEATS")) m->cheat_stubs = (uint32_t)v;
+        else if (!strcmp(key, "OPW4_DENSITY")) m->density_stub = (uint32_t)v;
         else if (!strcmp(key, "LIQUID_RENDER_PERIOD")) m->liquid_render_period = v;
         else if (!strcmp(key, "MONOLITH_INTERVAL")) m->monolith_interval = v;
         else if (!strcmp(key, "ALIAS_CUT")) {
@@ -677,7 +678,8 @@ static float g_render_scale_max = 1.0f;   // the render-scale stub's largest sca
 static int g_render_scale_stub;           // the build has a render-scale stub reading state +0x10 (install_fps_state)
 int dm_render_scale_stub(void) { return g_render_scale_stub; }
 static int g_fstep_t120;                  // the frame step stub takes ticks of 1/120 s (the FRAME_STEP_120 capability): the page's unit (+0x38) is 120, and 40 fps is taken
-static uint32_t g_cheat_stubs;            // build-time stubs for the launcher's cheat switches (the WONDER_CHEATS fixup): their switches land at state +0xc0..
+static uint32_t g_cheat_stubs;
+static uint32_t g_density_stub;          // the enemy-density stub (the OPW4_DENSITY fixup): DM_ENEMY_DENSITY lands at state +0x220, its counters at +0x224..+0x234            // build-time stubs for the launcher's cheat switches (the WONDER_CHEATS fixup): their switches land at state +0xc0..
 static uint8_t *g_widen_slots;            // a slot block in the writable page after the key page of a module without a state page (WIDEN_SLOTS): the wider screen's replacement values land there too
 static void install_fps_state(module_t *m) {
     if (m->fps_state_off > m->size || m->size - m->fps_state_off < 0x40 || m->fps_state_off < m->key_page_off + m->key_page_size) die("%s: frame step state page out of range", m->name);
@@ -686,6 +688,7 @@ static void install_fps_state(module_t *m) {
     if (m->render_scale_max > 1) g_render_scale_max = (float)m->render_scale_max;
     g_fstep_t120 = m->fstep_t120;
     g_cheat_stubs = m->cheat_stubs;
+    g_density_stub = m->density_stub;
 }
 static int g_fps_cut_active;
 int dm_fps_cut_active(void) { return g_fps_cut_active; }
@@ -838,7 +841,18 @@ void dm_fps_state_apply(void) {
             if (v && *v) { set++; on += f; }
         }
         memset(dm_fps_state + 0x160, 0, 0xc0);
+        memset(dm_fps_state + 0x240, 0, 0x40);   // the side-chain range-guard counters (patches.py CTR_GUARD; +0x220..+0x237 is the enemy density mode and counters, written below)
         LOG("%s: cheats: build-time stubs take the launcher switches (state +0x120): %d of %d on", g_fps_mod, on, set);
+    }
+    // The enemy density choice for a build whose patches stub it (OPW4_DENSITY): DM_ENEMY_DENSITY 100 (the original, the default), 70 or 50 at
+    // state +0x220; the stub scales an enemy group's active-member cap by it and counts eligible attempts, scaled refusals and the leader /
+    // player-side / no-op passes at +0x224..+0x234 (hle_nvn.c logs them beside the cheat counters)
+    if (g_density_stub) {
+        const char *de = getenv("DM_ENEMY_DENSITY"); int mode = de ? atoi(de) : 100;
+        if (mode != 100 && mode != 70 && mode != 50) { LOG("[RED] DM_ENEMY_DENSITY=%s: must be 100, 70 or 50; keeping the original density", de); mode = 100; }
+        memcpy(dm_fps_state + 0x220, &mode, 4);
+        memset(dm_fps_state + 0x224, 0, 0x14);
+        LOG("%s: enemy density %d%% (state +0x220)", g_fps_mod, mode);
     }
     char cap[32]; snprintf(cap, sizeof cap, ", capped at %d fps", t);
     LOG("%s: frame step %s%s (%s)", g_fps_mod, !t ? "as the game sets it" : g_fstep_t120 ? "in ticks of 1/120 s decided by the host" : "in whole vsyncs decided by the host", t ? cap : "", e ? "DM_FPS_TARGET" : "game profile fps_target");

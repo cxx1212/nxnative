@@ -59,6 +59,11 @@ dyn_scale	high
 # swapchain's 1920x1080 (nvn_fg.inc fg_follow_scale; at shown size it cost 16-19 ms of GPU per generated frame in the
 # crowd tail and pulled the base rate under 30)
 framegen	on
+# Loading at 60 fps by default (the launcher's DM_LOADING60, hle_nvn.c loading60_tick): the startup loading runs 20-25 s with the GPU idle
+# (0.2-0.3 ms a frame) while the frame task waits 1/30 s, so the host flips the frame-step target to 60 through the startup window (the stubs
+# read it live and select the game's own 60 Hz mode) and back at the first movie, a real scene, the power cap or 40 s. Whether the loading is
+# frame-stepped is unproven: the [loading60] first-movie log line is the on/off measurement, and the launcher switch turns it off
+loading60	on
 mip_min_lod	1
 # MetalFX present costs GPU time every frame and the crowd battles are attachment-bound: the standard present is
 # the tested default (the merged build's MetalFX-on sessions measured GPU p50 17-28 ms in crowds; off is the fix build's default)

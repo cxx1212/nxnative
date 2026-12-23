@@ -240,6 +240,8 @@ def header_one(g):
     if fh not in ('on', 'off'): sys.exit(f'{g.id}: fps_hold must be on or off: {fh}')
     fg = g.get('framegen', 'off')   # frame generation's tested default (the launcher's DM_FRAMEGEN, offered at a 30 fps target; nvn_fg.inc): on / off
     if fg not in ('on', 'off'): sys.exit(f'{g.id}: framegen must be on or off: {fg}')
+    l60 = g.get('loading60', 'off')   # loading at 60 fps (the launcher's DM_LOADING60, hle_nvn.c loading60_tick): the host flips the frame-step target to 60 through the startup loading window and back; only for a game whose stubs read the target live and whose 60 Hz mode is its own (ONE PIECE: Pirate Warriors 4): on / off
+    if l60 not in ('on', 'off'): sys.exit(f'{g.id}: loading60 must be on or off: {l60}')
     utp = g.get('ue_texture_pool', '0')   # Unreal's r.Streaming.PoolSize in MB, raised to this on the Mac (hle_uecvar.c; DM_UE_TEXTURE_POOL overrides, and turns it on for iOS): 0 = the game's own pool
     if not utp.isdigit(): sys.exit(f"{g.id}: ue_texture_pool must be megabytes (0 = the game's own pool): {utp}")
     ufc = g.get('ue_fps_cvar', 't.MaxFPS')   # the Unreal console variable the host writes fps_target into (hle_fpslock.c; found by name by the rewriter, ue_cvar.py NAMES): a game's own frame limit its settings apply to t.MaxFPS
@@ -345,6 +347,7 @@ def header_one(g):
          f'#define DM_GAME_FPS_MAX {int(fm)}',
          f'#define DM_GAME_FPS_HOLD {int(fh == "on")}',
          f'#define DM_GAME_FRAMEGEN {int(fg == "on")}',
+         f'#define DM_GAME_LOADING60 {int(l60 == "on")}',
          f'#define DM_GAME_UE_TEXTURE_POOL {int(utp)}',
          f'#define DM_GAME_UE_FPS_CVAR {q(ufc)}',
          f'#define DM_GAME_PRESENT_SNAP {int(ps == "on")}',

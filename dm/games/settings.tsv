@@ -19,6 +19,8 @@
 #             level=basic  a setting a front end shows first;  needs=<VAR>=<value>  a sub-setting, drawn only while the row that sets <VAR> has that value
 DM_FPS_TARGET	choice	30=30 帧,40=40 帧?fixups:FRAME_STEP_120,60=60 帧,120=120 帧?DM_GAME_FPS_MAX==120	DM_GAME_FPS_TARGET	DM_GAME_FPS_TARGET!=0	游戏	帧率		level=basic
 DM_FRAMEGEN	toggle	-	DM_GAME_FRAMEGEN	gfxapi:nvn	游戏	插帧	游戏以 30 帧绘制时，在每两次呈现之间合成一帧，显示 60 帧。比真 60 帧更省电、发热更低，但输入延迟比真 60 帧高，快速运动可能拖影。	needs=DM_FPS_TARGET=30
+DM_LOADING60	toggle	-	DM_GAME_LOADING60	DM_GAME_LOADING60!=0	游戏	加载加速	加载画面期间以 60 帧步进，缩短等待；进入游戏后自动恢复所选帧率。	needs=DM_FPS_TARGET=30
+DM_ENEMY_DENSITY	choice	100=原版,70=70%,50=50%	100	fixups:OPW4_DENSITY	游戏	敌方杂兵密度	减少敌方杂兵同屏数量，千人场更稳；武将、Boss 和友军不受影响，击破总数不变。
 DM_DYNAMIC_RESOLUTION	toggle	-	0	fixups:DYNAMIC_RESOLUTION	游戏	动态分辨率	让游戏在负载高时自动降低分辨率。关闭则为所选主机模式保持全分辨率。
 DM_RENDER_SCALE	range	0.5:1.0:0.05	DM_GAME_RENDER_SCALE	fixups:RENDER_SCALE	游戏	渲染比例	高于 100% 为超采样（仅部分游戏提供），画面更细腻但更耗 GPU 并增加发热。	level=basic
 DM_DYN_SCALE	choice	off=关闭,low=低,medium=中,high=高	DM_GAME_DYN_SCALE	fixups:DYN_SCALE	游戏	宿主动态分辨率	负载高时自动降低渲染比例保帧率，负载低时回到所选渲染比例。档位越高下限越低（低 70%、中 55%、高 40%），重场景更稳，画面变化也越明显。

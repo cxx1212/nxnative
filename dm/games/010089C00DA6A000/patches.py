@@ -30,7 +30,7 @@ def frame_step(ctx):
     PUSH20, POP20 = 0xF81F0FF4, 0xF84107F4                     # str x20,[sp,#-16]! / ldr x20,[sp],#16
     def orig_word(site, orig):
         fs_site(site, orig); return struct.unpack('<I', bytes.fromhex(orig))[0]
-    SLOT0, CTR_APPLIED, CTR_FALLBACK, CTR_BADLINK = 0x120, 0x160, 0x1A0, 0x1E0   # state-page cheat slots and firing counters (loader.c writes the slots, zeroes the counters)
+    SLOT0, CTR_APPLIED, CTR_FALLBACK, CTR_BADLINK, CTR_GUARD = 0x120, 0x160, 0x1A0, 0x1E0, 0x240   # state-page cheat slots and firing counters (loader.c writes the slots, zeroes the counters)
     def count(st, base_off, slot):   # x16 = the state page (the wrapper's adrp, or side()'s own): bump one firing counter; add sets no flags, so a side test's cmp survives
         st.w(LDRW(17, 16, base_off + 4 * (slot - 1))); st.w(0x11000400 | (17 << 5) | 17); st.w(0xB9000000 | (((base_off + 4 * (slot - 1)) // 4) << 10) | (16 << 5) | 17)   # ldr w17,[x16,#ctr]; add w17,w17,#1; str w17,[x16,#ctr]
     def cheat(slot, site, orig, body, why, ret=False, save_x20=False):
@@ -67,9 +67,12 @@ def frame_step(ctx):
     # cave's, unchanged.
     def side(st, null_label, reg=0, base=21, words=(0xF94006A0, 0xF9415800, 0xF9408C00, 0xF9407800, 0x3948C800, 0x7100001F), slot=0, fallback=False, fb_kind=False):
         fb = 'fb' if fallback else ('bad' if slot else null_label)
-        def guard(r, to):   # a missing link reads as 0 or a small non-pointer (0xff00 seen on device): anything under 1 MB is no object here
+        def guard(r, to):   # a link that is no guest pointer: 0 or a small non-pointer (0xff00 seen on device), or at/above 2^39, a Switch address's ceiling -- a float bit pattern in the field (0x3f8000000000ff00 seen on device 2026-12-23, the v7 crash in this stub's own primary chain: the kind byte passed and the +0x118 field held float data, which a lower bound alone let through to the +0xf0 load). A range refusal counts in the guard column (CTR_GUARD) through a trampoline, apart from a kind refusal, which goes straight to fb/bad
+            tgt = {'fb': 'guard_fb', 'bad': 'guard_bad'}.get(to, to) if slot else to
             st.w(0xF1000000 | (1 << 22) | (0x100 << 10) | (r << 5) | 31)   # cmp x{r}, #0x100000
-            st.bcond(3, to)                                                  # b.lo: not a pointer
+            st.bcond(3, tgt)                                                 # b.lo: not a pointer
+            st.w(0xF2596000 | (r << 5) | 31)                                 # tst x{r}, #~((1<<39)-1)
+            st.bcond(1, tgt)                                                 # b.ne: a bit at/above 39, not a guest pointer
         def ldrx(rd, rn, off): return 0xF9400000 | ((off // 8) << 10) | (rn << 5) | rd
         def ldrb(rd, rn, off): return 0x39400000 | (off << 10) | (rn << 5) | rd
         guard(base, fb)
@@ -84,6 +87,7 @@ def frame_step(ctx):
         st.w(words[5])   # cmp w{reg},#0
         if fallback:
             st.b('side_ok')
+            st.label('guard_fb'); st.adrp(16, STATE); count(st, CTR_GUARD, slot); st.b('fb')
             st.label('fb')
             st.w(ldrx(reg, base, 0x10)); guard(reg, 'bad')          # [x21+0x10]: the damage code's own context object (main+0x38400); slots 5/6 mirror it on their x19 context, whose +0x10 no read in either hook function confirms, so their fallback also takes the kind test below
             if fb_kind: st.w(ldrb(17, reg, 6)); st.w(CMPW(17, 1)); st.bcond(8, 'bad')   # not a side-carrying kind: the mirrored link is not the damage context, walk no further
@@ -93,19 +97,24 @@ def frame_step(ctx):
             if slot: st.adrp(16, STATE); count(st, CTR_FALLBACK, slot)
             st.w(0x7100001F | (reg << 5))                            # cmp w{reg},#0
             st.b('side_ok')
+            st.label('guard_bad'); st.adrp(16, STATE); count(st, CTR_GUARD, slot); st.b('bad')
             st.label('bad')
             if slot: st.adrp(16, STATE); count(st, CTR_BADLINK, slot)
             st.b(null_label)
             st.label('side_ok')
         elif slot:
             st.b('side_ok')
+            st.label('guard_bad'); st.adrp(16, STATE); count(st, CTR_GUARD, slot); st.b('bad')
             st.label('bad')
             st.adrp(16, STATE); count(st, CTR_BADLINK, slot)
             st.b(null_label)
             st.label('side_ok')
     def body1(st):   # one-hit kill: on the enemy side the damage value becomes the target's HP field
         side(st, 'done', slot=1, fallback=True); st.bcond(0, 'done')   # player side: no cheat
-        st.w(0xF94012A0); st.w(0xB9402401)     # ldr x0,[x21,#0x20]; ldr w1,[x0,#0x24]
+        st.w(0xF94012A0)                       # ldr x0,[x21,#0x20]
+        st.w(0xF1000000 | (1 << 22) | (0x100 << 10) | 31); st.bcond(3, 'done')   # the same range guard as the side chain: no guest pointer, no cheat (the game dereferences it itself right after, so a bad field stays the game's crash, not the stub's)
+        st.w(0xF2596000 | 31); st.bcond(1, 'done')
+        st.w(0xB9402401)                       # ldr w1,[x0,#0x24]
         st.label('done'); st.w(0xF94012A0)     # the hook's own ldr x0,[x21,#0x20]
     cheat(1, 0x38534, 'a01240f9', body1,
           'cheat (launcher switch 1): one-hit kill: the damage value becomes the target\'s HP field ([x21+0x20]+0x24) on the enemy side; a null side-chain link runs the hook\'s own load')
@@ -148,6 +157,47 @@ def frame_step(ctx):
           'cheat (launcher switch 13): task time under 7 s: an elapsed time of 7.0 s or more ([x8+0x10]) is zeroed before it is read')
     cheat(14, 0x39DFE4, '011040bd', [0xA93E1FE6, 0x52A87A46, 0xB9401007, 0x6B0600FF, 0x5400006A, 0x52A882C6, 0xB9001006, 0xBD401001, 0xA97E1FE6],
           'cheat (launcher switch 14): infinite countdown: a remaining time under 420 s ([x0+0x10]) is raised to 600 s before it is read')
+
+    # The enemy density choice (the launcher's DM_ENEMY_DENSITY, state +0x220: 100 original, 70, 50; loader.c writes it, the counters at
+    # +0x224..+0x234 are logged by hle_nvn.c): the single-member spawn at main+0x910e0 counts a group's active entities and refuses past
+    # byte[group+0x1a] (leader + members, typically 8) with the game's own failure return, which both spawn loops already handle. This stub
+    # hooks that comparison (0x91150, cmp w21, w22: w21 active, w22 the cap, x19 the group, w20 the member slot) and shrinks w22 only for an
+    # enemy member: slot 0 is the leader and always passes (the named allocator main+0x99390 serves only slot 0; every slot above 0 takes
+    # the soldier allocator main+0x9e300, pool class >= 4, and scripted named spawns never pass here), a player-side group
+    # (byte[group+0xc] == 0, copied from the def's side byte) always passes, and any mode but 70/50 is the original comparison. 70 takes
+    # ceil(cap * 7 / 10) (8 -> 6: leader + 5 members), 50 takes ceil(cap / 2) (8 -> 4). The group's member target is untouched, so kills
+    # still refill to the scaled cap and the total is unchanged; only the concurrent density drops. x16/x17 are saved and restored, the
+    # flags are rebuilt by the original comparison at the end, and w22 is overwritten by the slot-pointer arithmetic right after it
+    ow = orig_word(0x91150, 'bf02166b')
+    st = Stub(ctx)
+    def dcount(off):   # x16 = the state page: bump one density counter (the cheat counters' form)
+        st.adrp(16, STATE); st.w(LDRW(17, 16, off)); st.w(0x11000400 | (17 << 5) | 17); st.w(0xB9000000 | ((off // 4) << 10) | (16 << 5) | 17)
+    st.w(STP_PRE(16, 17, 31, -16))
+    st.cbz(20, 'leader')                                            # slot 0: the leader, never scaled
+    st.w(0x39400000 | (12 << 10) | (19 << 5) | 17); st.cbz(17, 'ally')   # ldrb w17, [x19, #0xc]: the group's side; 0 = the player's side
+    st.adrp(16, STATE); st.w(LDRW(17, 16, 0x220))                   # the density mode
+    st.w(CMPW(17, 70)); st.bcond(0, 's70'); st.w(CMPW(17, 50)); st.bcond(1, 'noop')
+    st.w(0x11000400 | (1 << 10) | (22 << 5) | 17)                   # 50: add w17, w22, #1
+    st.w(0x53000000 | (1 << 16) | (31 << 10) | (17 << 5) | 17)     # lsr w17, w17, #1: ceil(cap / 2)
+    st.b('have')
+    st.label('s70'); st.w(MOVZW(16, 7)); st.w(0x1B000000 | (16 << 16) | (31 << 10) | (22 << 5) | 17)   # mul w17, w22, w16
+    st.w(0x11000000 | (9 << 10) | (17 << 5) | 17); st.w(MOVZW(16, 10))   # add w17, w17, #9
+    st.w(0x1AC00800 | (16 << 16) | (17 << 5) | 17)                 # udiv w17, w17, w16: ceil(cap * 7 / 10)
+    st.label('have'); st.w(CMPW(17, 1)); st.bcond(2, 'clamped'); st.w(MOVZW(17, 1))   # at least the leader's place
+    st.label('clamped'); st.w(0x6B000000 | (22 << 16) | (17 << 5) | 31); st.bcond(2, 'noop')   # cmp w17, w22: no shrink, the original cap
+    st.w(0x2A000000 | (17 << 16) | (31 << 5) | 22)                  # mov w22, w17: the scaled cap
+    dcount(0x224)                                                   # eligible attempts
+    st.w(ow); st.bcond(3, 'done')                                   # cmp w21, w22: under the scaled cap, spawn as the game does
+    dcount(0x228)                                                   # scaled refusals: the game's own b.hs refuses this spawn
+    st.b('done')
+    st.label('leader'); dcount(0x22C); st.b('done')
+    st.label('ally'); dcount(0x230); st.b('done')
+    st.label('noop'); dcount(0x234)
+    st.label('done'); st.w(LDP_POST(16, 17, 31, 16)); st.w(ow)
+    st.items.append(('b', 'out')); st.label('out')
+    start = st.emit_all(); emit(B(here(), 0x91154))
+    fs_put(0x91150, [B(0x91150, start)], 'enemy density: the active cap of an enemy member spawn (byte[group+0x1a]) scaled by the launcher choice (state +0x220: 100 original, 70, 50); the leader and the player side always passes')
+    ctx.capabilities.add('OPW4_DENSITY')
     # The 60 Hz selection, switchable at launch through the frame-rate target: the stubs read the host's target
     # (state +0x0, the float DM_FPS_TARGET / fps_target writes there) and run the 60 Hz word only at 60; at 30 the
     # game's own instruction runs, so the original 30 Hz timing is kept whole. The game has its own frame-rate mode
@@ -263,6 +313,9 @@ BINDING = [
     {'what': 'the fourteen launcher cheat stubs (the published 1.8.7 cheat file\'s cave bodies at their hook sites)', 'now': 'build', 'goal': 'build', 'purpose': 'runtime',
      'why': "the cheat file is written for this build (its build ID is this main's), and its hooks are fixed addresses in it; the stubs assert the original bytes, so no other build can take them",
      'checked': '1.8.7 main: every hook\'s original instruction, cave body and register liveness (x16/w17 free, x20 live at the break hook) read by disassembly; the all-coins cave\'s five words share one address in the source'},
+    {'what': 'the enemy density stub (the member spawn cap comparison at 0x91150 scaled by the launcher choice)', 'now': 'build', 'goal': 'build', 'purpose': 'frame rate',
+     'why': "the spawn entry, its group layout (side byte +0xc, active cap +0x1a, member slots) and the named/soldier allocator split are this build's fixed addresses; the stub asserts the comparison's original bytes, and at the original choice it runs that comparison unchanged, so the game's own density is kept whole",
+     'checked': '1.8.7 main: the group init at 0x8f550 (side, member target 7, cap 8), the spawn at 0x910e0 and its two caller loops, slot 0 to the named allocator 0x99390 and slots above 0 to the soldier allocator 0x9e300 (pool class >= 4), and scripted named spawns bypassing the entry, read by disassembly; the non-zero side values beyond enemy are not enumerated, so a neutral group would scale too (the counters and one device battle judge it)'},
     {'what': 'the 60 Hz selection stubs (the frame-rate mode, the frame task divisor and step, the FrameParam rate)', 'now': 'build', 'goal': 'build', 'purpose': 'frame rate',
      'why': "the mode table, its selectors and the frame task are this build's fixed addresses; the stubs assert the original bytes, and at a 30 fps target they run the original instructions, so the selection is the launcher's frame-rate choice",
      'checked': '1.8.7 main: the mode table at 0x165acd0, setMode and its two callers, the frame task wait and step selection, and the present-interval chain read by disassembly (the scene step field\'s writer not traced, bypassed by the stub)'},

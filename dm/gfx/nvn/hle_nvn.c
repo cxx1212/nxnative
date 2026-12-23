@@ -3484,17 +3484,25 @@ static void power_line(uint64_t frame) {
             (unsigned long long)(chs[1] - pchs[1]), (unsigned long long)(chs[2] - pchs[2]), (unsigned long long)(chs[3] - pchs[3]), (unsigned long long)(chs[7] - pchs[7]), (unsigned long long)(chs[5] - pchs[5]),
             (ld - pld) / 1048576.0 / nf, (st - pst) / 1048576.0 / nf, (fu - pfu) / nf, (udc - pudc) / 1048576.0 / nf, (wdb - pwdb) / 1048576.0 / nf, (wdn - pwdn) / nf, (leb - pleb) / 1048576.0 / nf, (len_ - plen) / nf); pwdn = wdn; pwdb = wdb; plen = len_; pleb = leb; pbs = bs; pbf = bf; pcut = cut; pccut = ccut; pbsp = bsp; pud = ud; puc = uc; ppm = pm; ppr = pr; ppf = pf_; memcpy(pw5, w5, sizeof pw5); plt = lt; pll = ll; psmp = smp; psmc = smc; psmw = smw; pchm = chm; pchd = chd; memcpy(pchs, chs, sizeof pchs);
         if (dm_fps_state) {   // build-time cheat stubs' firing counters (state +0x160/+0x1a0/+0x1e0, loader.c): which path each switch took (1024: fourteen slots at ~55 chars overflowed 512 and the last slots never printed, Pirate Warriors 4)
-            char cb[1024]; size_t co = 0; int any = 0;
+            char cb[1280]; size_t co = 0; int any = 0;
             for (int s_ = 1; s_ <= 16; s_++) {
                 uint32_t on = __atomic_load_n((const uint32_t *)(dm_fps_state + 0x120 + 4 * (s_ - 1)), __ATOMIC_RELAXED);
                 uint32_t ap = __atomic_load_n((const uint32_t *)(dm_fps_state + 0x160 + 4 * (s_ - 1)), __ATOMIC_RELAXED);
                 uint32_t fb = __atomic_load_n((const uint32_t *)(dm_fps_state + 0x1a0 + 4 * (s_ - 1)), __ATOMIC_RELAXED);
                 uint32_t bl = __atomic_load_n((const uint32_t *)(dm_fps_state + 0x1e0 + 4 * (s_ - 1)), __ATOMIC_RELAXED);
-                if (!on && !ap && !fb && !bl) continue;
-                any = 1; co += (size_t)snprintf(cb + co, sizeof cb - co, "%sslot%d %s applied %u fallback %u badlink %u", co ? "; " : "", s_, on ? "on" : "off", ap, fb, bl);
+                uint32_t gd = __atomic_load_n((const uint32_t *)(dm_fps_state + 0x240 + 4 * (s_ - 1)), __ATOMIC_RELAXED);   // side-chain range-guard refusals (patches.py CTR_GUARD)
+                if (!on && !ap && !fb && !bl && !gd) continue;
+                any = 1; co += (size_t)snprintf(cb + co, sizeof cb - co, "%sslot%d %s applied %u fallback %u badlink %u guard %u", co ? "; " : "", s_, on ? "on" : "off", ap, fb, bl, gd);
                 if (co >= sizeof cb - 64) break;
             }
             if (any) LOG("[nvn] cheats up to frame %llu: %s", frame, cb);
+        }
+        if (dm_fps_state) {   // the enemy-density stub's counters (state +0x220 mode, +0x224..+0x234, loader.c): zero mode = no such stub in this build
+            uint32_t mode = __atomic_load_n((const uint32_t *)(dm_fps_state + 0x220), __ATOMIC_RELAXED);
+            if (mode) LOG("[nvn] enemy density up to frame %llu: mode %u%%, eligible %u, scaled refusals %u, leader pass %u, ally pass %u, noop pass %u", frame, mode,
+                __atomic_load_n((const uint32_t *)(dm_fps_state + 0x224), __ATOMIC_RELAXED), __atomic_load_n((const uint32_t *)(dm_fps_state + 0x228), __ATOMIC_RELAXED),
+                __atomic_load_n((const uint32_t *)(dm_fps_state + 0x22c), __ATOMIC_RELAXED), __atomic_load_n((const uint32_t *)(dm_fps_state + 0x230), __ATOMIC_RELAXED),
+                __atomic_load_n((const uint32_t *)(dm_fps_state + 0x234), __ATOMIC_RELAXED));
         }
         void mtl_geohoist_stats(uint64_t *, uint64_t *, uint64_t *); static uint64_t pgh, pgr, pgs[6]; uint64_t gh, gr, gs[6]; mtl_geohoist_stats(&gh, &gr, gs);
         if (gh != pgh || gr != pgr) LOG("[nvn] geometry hoist up to frame %llu: %llu draws prepared ahead of their pass in %llu runs; runs ended by a raster read %llu, a draw that cannot be passed %llu, the table %llu, a kernel or capture hazard %llu, a draw not lean %llu, another op %llu",
@@ -3930,6 +3938,72 @@ static int fps_step_cap(void) {
     }
     return c;
 }
+
+// Loading at 60 fps (DM_LOADING60, the launcher's loading acceleration; the profile's loading60 key opts a game in): a game whose frame-step stubs read the
+// target live (ONE PIECE: Pirate Warriors 4's fps_head sites) steps its loading by the target -- its frame task waits 1/30 s at a 30 fps target while the GPU
+// idles (0.2-0.3 ms a frame through the 20-25 s startup loading, iPhone logs 2026-12-23), so flipping the state page's target to 60 for the startup window
+// and back lets the loading step twice as fast if it is frame-stepped (unproven: the [loading60] first-movie line below is the A/B measurement, switch on
+// against off). Only the state page value flips: the game's stubs select its own 60 Hz mode and the host cap follows (fps_step_cap reads the same value);
+// frame generation passes through by itself at a 60 cap (nvn_fg.inc synthesizes only past a 25 ms period). The window opens at the first present and closes
+// at the first movie, a real scene's GPU/draws, the power cap, or 40 s, whichever first; a later low-GPU stretch re-enters only under DM_LOADING60=2 (stage
+// loading, off by default: a menu misjudged at 60 leaves the scene's counter step at its 30 Hz value while the step runs 1/60). While flipped, the hold is
+// pinned to the cap's vsyncs (fstep_kmax) so a CPU-heavy loading frame cannot pull the pace back to 30 and pollute the measurement, and the dynamic
+// resolution does not tick (its budget halves at a 60 cap and the synthesis share is a stale 30 fps residue).
+#ifndef DM_GAME_LOADING60
+#define DM_GAME_LOADING60 0
+#endif
+static int g_l60_mode;        // 0 undecided, 1 startup window, 2 done (stage re-entry only at switch 2)
+static int g_l60_on;          // the target is flipped to 60 now
+static int g_l60_sw, g_l60_base, g_l60_ever, g_l60_hi, g_l60_lo, g_l60_movie_seen;
+static uint64_t g_l60_t0;     // first present, ns
+static double g_l60_ema;      // GPU ms EMA (the dyn sampler's f-8 sample)
+static int loading60_active(void) { return g_l60_on; }
+static void loading60_set(int on, const char *why, uint64_t presents) {
+    if (on == g_l60_on || !dm_fps_state) return;
+    g_l60_on = on;
+    nvn_fstep_target_put(dm_fps_state, on ? 60.0f : (float)g_l60_base);
+    LOG("[loading60] %s at present %llu, %.2f s after first present (%s; GPU ema %.2f ms)", on ? "enter 60" : "exit to base",
+        (unsigned long long)presents, (now_ns() - g_l60_t0) / 1e9, why, g_l60_ema);
+}
+static void loading60_tick(uint64_t presents) {
+    const char *e = getenv("DM_LOADING60");
+    if (!DM_GAME_LOADING60 && !e) return;   // not opted in: no state, no log
+    int movie = dm_movie_hz();
+    if (!g_l60_mode) {   // the first present decides the configuration
+        g_l60_t0 = now_ns();
+        g_l60_sw = e ? atoi(e) : DM_GAME_LOADING60;
+        g_l60_base = dm_fps_state ? (int)nvn_fstep_target(dm_fps_state) : 0;
+        g_l60_mode = (g_l60_sw && g_l60_base == 30) ? 1 : 2;
+        LOG("[loading60] %s (switch %d, base target %d)", g_l60_mode == 1 ? "armed" : "off", g_l60_sw, g_l60_base);
+    }
+    if (movie && !g_l60_movie_seen) {   // the experiment's endpoint, logged either way for the on/off comparison
+        g_l60_movie_seen = 1;
+        LOG("[loading60] first present -> first movie: %.2f s, %llu presents, loading60 %s", (now_ns() - g_l60_t0) / 1e9,
+            (unsigned long long)presents, g_l60_ever ? "on" : "off");
+    }
+    if (g_l60_mode == 2 && g_l60_sw != 2) return;
+    double gpu = g_frame >= 8 ? mtl_gpu_ms(g_frame - 8) : -1;
+    if (gpu >= 0) g_l60_ema = g_l60_ema ? g_l60_ema * 14 / 15 + gpu / 15 : gpu;
+    static uint64_t prev_dr; uint64_t ps_, dr_; mtl_stats(&ps_, &dr_);
+    uint64_t draws = prev_dr ? dr_ - prev_dr : 0; prev_dr = dr_;
+    double t = (now_ns() - g_l60_t0) / 1e9;
+    if (g_l60_on) {
+        g_l60_hi = (g_l60_ema > 4.0 || draws > 800) ? g_l60_hi + 1 : 0;
+        if (movie) loading60_set(0, "movie started", presents);
+        else if (g_l60_hi >= 30) loading60_set(0, "scene GPU/draws up", presents);
+        else if (power_capped()) loading60_set(0, "power cap", presents);
+        else if (g_l60_mode == 1 && t > 40) { loading60_set(0, "40 s window end", presents); g_l60_mode = 2; }
+    } else if (!movie && !power_capped() && (g_l60_mode == 1 ? t < 40 : g_l60_sw == 2)) {
+        g_l60_lo = (g_l60_ema < 1.0 && (g_l60_mode == 1 || draws < 200)) ? g_l60_lo + 1 : 0;
+        if (!g_l60_ever || g_l60_lo >= (g_l60_mode == 1 ? 60 : 90)) {
+            loading60_set(1, g_l60_ever ? "loading again" : "startup", presents);
+            g_l60_ever = 1; g_l60_lo = 0;
+        }
+    }
+    if (g_l60_mode == 1 && t > 40 && !g_l60_on) g_l60_mode = 2;
+    if (g_l60_on && presents % 300 == 0) LOG("[loading60] at present %llu, %.2f s: GPU ema %.2f ms, draws %llu", (unsigned long long)presents, t, g_l60_ema, (unsigned long long)draws);
+}
+
 static int fstep_on(void) { return fps_step_cap() != 0; }   // the host decides the steps in whole vsyncs
 // Engine-native frame limiters have no frame-step state page. Their requested
 // cap still governs presentation, even when the profile uses display pacing.
@@ -4181,6 +4255,7 @@ static int fstep_hold(void) {
 // the cap's vsyncs (1 tick at 120, 2 when capped to 60); on keeps the 120 rule, where three late frames step down to 60 so games that step by their target keep real speed
 static int fstep_kmax(int c, const char **why) {
     int t120 = fstep_t120(), kv = t120 ? 2 : 1, kmin = fstep_hz() / c;
+    if (loading60_active()) { *why = "loading at 60 fps: the hold is pinned to the cap's vsyncs"; return kmin; }
     if (!fstep_hold()) { *why = "fps_hold off: frames are not held longer than the cap's vsyncs"; return kmin; }
     if (fps_high() && c == 30) { *why = "the power cap holds 30 fps: 4 ticks of 1/120 s, and no longer"; return 4; }
     if (fps_high()) { *why = "120 fps: the game steps by its target, so a late frame steps down to 60 and no further"; return 2; }
@@ -4328,6 +4403,7 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
     if (fps_high()) high_cap_tick();
     int movie = dm_movie_hz();
     if (dm_fps_state) __atomic_store_n((uint32_t *)(dm_fps_state + 4), (uint32_t)(movie != 0), __ATOMIC_RELAXED);   // the stubs' copy of the movie state (hle.h)
+    loading60_tick(o->presents);   // before the cap: a flip this present takes effect this frame (hle_nvn.c loading60_tick)
     int c = fps_step_cap();
     if (dm_fps_state) { static int was; if (c != was) { char why[128] = ""; if (movie) snprintf(why, sizeof why, " (a movie of %d pictures a second)", movie); else if (c == 30 && was > 30 && power_capped()) snprintf(why, sizeof why, " (power cap: %s)", power_cap_why()); else if (c == 30 && !was && power_capped()) snprintf(why, sizeof why, " (power cap: %s; the game's own interval logic held at 30)", power_cap_why());
         else if (c == 30 && was > 30 && mtl_has_window() && front_screen_max_fps() > 0 && front_screen_max_fps() <= 30) snprintf(why, sizeof why, " (screen runs at %d Hz)", front_screen_max_fps());
@@ -4451,7 +4527,7 @@ NVN(nvnQueuePresentTexture, void, NVNqueue *q, NVNwindow *w, int idx) {
         trow(f, "@drawable_ms", mtl_drawable_ns_take() / 1e6);
         trow(f, "@sub_wall_ms", atomic_exchange(&g_sub_wall_ns, 0) / 1e6); trow(f, "@sub_cpu_ms", atomic_exchange(&g_sub_cpu_ns, 0) / 1e6); trow(f, "@sub_instr", (double)atomic_exchange(&g_sub_instr, 0));
     } else { atomic_store(&g_nvn_ns, 0); atomic_store(&g_acq_wait_ns, 0); atomic_store(&g_pq_wait_ns, 0); }
-    if (f >= 8) { double g = mtl_gpu_ms(f - 8); if (g >= 0) { tpush(3, g); trow(f - 8, "@gpu_ms", g); g_hr[g_hn++ % HRN] = g; dyn_scale_tick(f, c, g); }   // GPU time is taken 8 frames late (already completed)
+    if (f >= 8) { double g = mtl_gpu_ms(f - 8); if (g >= 0) { tpush(3, g); trow(f - 8, "@gpu_ms", g); g_hr[g_hn++ % HRN] = g; if (!loading60_active()) dyn_scale_tick(f, c, g); }   // GPU time is taken 8 frames late (already completed); no dyn tick while loading at 60 (loading60_tick)
         { lf_rec *r = &g_lf[(f - 8) % LFN]; if (g >= 0 && r->f == f - 8) mtl_ab_gpu(f - 8, g, r->fr); }   // DM_AB phases
         { lf_rec *r = &g_lf[(f - 8) % LFN];   // long-frame log (on by default, DM_LONGFRAME=0 turns it off): a line is printed only when the whole frame > 20 ms or GPU > 16.7 ms, and it is clearly above recent conditions
           static int on = -1; if (on < 0) { const char *e = getenv("DM_LONGFRAME"); on = !(e && !strcmp(e, "0")); }
