@@ -692,9 +692,96 @@ static void install_fps_state(module_t *m) {
 }
 static int g_fps_cut_active;
 int dm_fps_cut_active(void) { return g_fps_cut_active; }
+
+// OPW4 quality preset (the launcher's DM_OPW4_QUALITY, offered on a build with the OPW4_DENSITY stub): one choice bundles the
+// frame-rate, density, render scale, dynamic resolution, texture and post switches so the player picks frame rate or clarity
+// without tuning each switch; "custom" leaves every switch as set. Applied here, before any of those switches is read (the
+// frame target and render scale below, the rest at their first use), so a preset wins over the individual switches it bundles.
+// DM_OPW4_EFFECTS (原版/降档/强降档) likewise bundles the post/texture levers only. Neither cuts particles or shadows in the
+// game itself: the effect cost falls through fewer concurrent enemies (density), fewer pixels (render scale + dynamic
+// resolution) and less texture bandwidth (mip skip + sampler clamp), which is what the crowd-tail logs measure.
+static void opw4_preset_apply(void) {
+    if (!g_density_stub) return;
+    const char *q = getenv("DM_OPW4_QUALITY");
+    const char *fx = getenv("DM_OPW4_EFFECTS");
+    const char *envq = getenv("DM_OPW4_ENV");
+    const char *mapq = getenv("DM_OPW4_MAP");
+    const char *charq = getenv("DM_OPW4_CHAR");
+    struct { const char *k, *v; } set[32]; int n = 0;
+    // Four clarity tiers on the 1600x900 render base: 540p = scale 0.60, 720p = 0.80, 900p = 1.00, 1080p = 1.00 + MetalFX
+    // present upscale to a 1080 display target (the render-scale stub caps at 1.00). Dynamic resolution steps below each
+    // tier's ceiling in crowd bursts. Default tier is 720p (the launcher row's default).
+    if (q && (!strcmp(q, "540") || !strcmp(q, "720"))) {   // 流畅540p / 流畅60·720p: native 60, density 35%, lowest texture/post cost
+        set[n++] = (typeof(set[0])){"DM_FPS_TARGET", "60"}; set[n++] = (typeof(set[0])){"DM_FRAMEGEN", "0"};
+        set[n++] = (typeof(set[0])){"DM_ENEMY_DENSITY", "35"};
+        set[n++] = (typeof(set[0])){"DM_RENDER_SCALE", q[0] == '5' ? "0.60" : "0.80"};
+        set[n++] = (typeof(set[0])){"DM_DYN_SCALE", "high"}; set[n++] = (typeof(set[0])){"DM_NVN_TEX_MIP_SKIP", q[0] == '5' ? "3" : "2"};
+        set[n++] = (typeof(set[0])){"DM_MIP_MIN_LOD", "1.5"}; set[n++] = (typeof(set[0])){"DM_SMAA", "off"};
+        set[n++] = (typeof(set[0])){"DM_PRESENT_UPSCALE", "off"}; set[n++] = (typeof(set[0])){"DM_NVN_ANISO", "0"};
+        set[n++] = (typeof(set[0])){"DM_OPW4_REFILL", "1"};
+        set[n++] = (typeof(set[0])){"DM_DISPLAY_RES", q[0] == '5' ? "720" : "720"};
+    } else if (q && !strcmp(q, "900")) {   // 均衡900p: true 30 daily tier at the full render base
+        set[n++] = (typeof(set[0])){"DM_FPS_TARGET", "30"}; set[n++] = (typeof(set[0])){"DM_FRAMEGEN", "0"};
+        set[n++] = (typeof(set[0])){"DM_ENEMY_DENSITY", "50"}; set[n++] = (typeof(set[0])){"DM_RENDER_SCALE", "1.00"};
+        set[n++] = (typeof(set[0])){"DM_DYN_SCALE", "high"}; set[n++] = (typeof(set[0])){"DM_NVN_TEX_MIP_SKIP", "1"};
+        set[n++] = (typeof(set[0])){"DM_MIP_MIN_LOD", "1"}; set[n++] = (typeof(set[0])){"DM_SMAA", "off"};
+        set[n++] = (typeof(set[0])){"DM_PRESENT_UPSCALE", "off"}; set[n++] = (typeof(set[0])){"DM_OPW4_REFILL", "0"};
+        set[n++] = (typeof(set[0])){"DM_DISPLAY_RES", "1080"};
+    } else if (q && !strcmp(q, "1080")) {    // 清晰1080p: clarity first, frame rate secondary
+        set[n++] = (typeof(set[0])){"DM_FPS_TARGET", "30"}; set[n++] = (typeof(set[0])){"DM_FRAMEGEN", "0"};
+        set[n++] = (typeof(set[0])){"DM_ENEMY_DENSITY", "70"}; set[n++] = (typeof(set[0])){"DM_RENDER_SCALE", "1.00"};
+        set[n++] = (typeof(set[0])){"DM_DYN_SCALE", "medium"}; set[n++] = (typeof(set[0])){"DM_NVN_TEX_MIP_SKIP", "0"};
+        set[n++] = (typeof(set[0])){"DM_MIP_MIN_LOD", "0.5"}; set[n++] = (typeof(set[0])){"DM_SMAA", "medium"};
+        set[n++] = (typeof(set[0])){"DM_PRESENT_UPSCALE", "metalfx"}; set[n++] = (typeof(set[0])){"DM_NVN_ANISO", "4"};
+        set[n++] = (typeof(set[0])){"DM_OPW4_REFILL", "0"}; set[n++] = (typeof(set[0])){"DM_DISPLAY_RES", "1080"};
+    } else if (q && *q && strcmp(q, "custom"))
+        LOG("[RED] DM_OPW4_QUALITY=%s: 540, 720, 900, 1080 or custom; keeping the individual switches", q);
+    if (fx && !strcmp(fx, "low")) {
+        set[n++] = (typeof(set[0])){"DM_SMAA", "off"}; set[n++] = (typeof(set[0])){"DM_PRESENT_UPSCALE", "off"};
+        set[n++] = (typeof(set[0])){"DM_MIP_MIN_LOD", "1.5"}; set[n++] = (typeof(set[0])){"DM_NVN_ANISO", "0"};
+    } else if (fx && !strcmp(fx, "mid")) {
+        set[n++] = (typeof(set[0])){"DM_SMAA", "off"}; set[n++] = (typeof(set[0])){"DM_PRESENT_UPSCALE", "off"};
+        set[n++] = (typeof(set[0])){"DM_MIP_MIN_LOD", "1"};
+    } else if (fx && *fx && strcmp(fx, "orig"))
+        LOG("[RED] DM_OPW4_EFFECTS=%s: orig, mid or low; keeping the individual switches", fx);
+    // Environment quality (DM_OPW4_ENV): shadow/reflection/environment detail has no safe host-side pass cut (skipping a
+    // shadow or reflection pass blind can break the frame's state), so this bundles the texture-bandwidth levers that
+    // environment surfaces dominate: mip skip, sampler clamp, anisotropy and the dynamic-resolution floor behaviour.
+    if (envq && !strcmp(envq, "low")) {
+        set[n++] = (typeof(set[0])){"DM_NVN_TEX_MIP_SKIP", "3"}; set[n++] = (typeof(set[0])){"DM_MIP_MIN_LOD", "2"};
+        set[n++] = (typeof(set[0])){"DM_NVN_ANISO", "0"}; set[n++] = (typeof(set[0])){"DM_DYN_SCALE", "high"};
+    } else if (envq && !strcmp(envq, "mid")) {
+        set[n++] = (typeof(set[0])){"DM_NVN_TEX_MIP_SKIP", "2"}; set[n++] = (typeof(set[0])){"DM_MIP_MIN_LOD", "1.5"};
+        set[n++] = (typeof(set[0])){"DM_NVN_ANISO", "0"};
+    } else if (envq && *envq && strcmp(envq, "orig"))
+        LOG("[RED] DM_OPW4_ENV=%s: orig, mid or low; keeping the individual switches", envq);
+    // Map / character quality (DM_OPW4_MAP / DM_OPW4_CHAR): no safe host-side LOD or draw-distance cut exists without game
+    // reverse engineering (skipping draws by class blind breaks UI and scripted objects), so these bundle the same
+    // texture-bandwidth and dynamic-resolution levers, weighted to scene surfaces (map) or character textures (char).
+    // Later bundles win on shared keys: quality, effects, env, map, char.
+    if (mapq && !strcmp(mapq, "low")) {
+        set[n++] = (typeof(set[0])){"DM_NVN_TEX_MIP_SKIP", "3"}; set[n++] = (typeof(set[0])){"DM_MIP_MIN_LOD", "2"};
+        set[n++] = (typeof(set[0])){"DM_DYN_SCALE", "high"}; set[n++] = (typeof(set[0])){"DM_NVN_ANISO", "0"};
+    } else if (mapq && !strcmp(mapq, "mid")) {
+        set[n++] = (typeof(set[0])){"DM_NVN_TEX_MIP_SKIP", "2"}; set[n++] = (typeof(set[0])){"DM_MIP_MIN_LOD", "1.5"};
+        set[n++] = (typeof(set[0])){"DM_DYN_SCALE", "high"};
+    } else if (mapq && *mapq && strcmp(mapq, "orig"))
+        LOG("[RED] DM_OPW4_MAP=%s: orig, mid or low; keeping the individual switches", mapq);
+    if (charq && !strcmp(charq, "low")) {
+        set[n++] = (typeof(set[0])){"DM_NVN_TEX_MIP_SKIP", "2"}; set[n++] = (typeof(set[0])){"DM_MIP_MIN_LOD", "1.5"};
+        set[n++] = (typeof(set[0])){"DM_NVN_ANISO", "0"};
+    } else if (charq && !strcmp(charq, "mid")) {
+        set[n++] = (typeof(set[0])){"DM_NVN_TEX_MIP_SKIP", "1"}; set[n++] = (typeof(set[0])){"DM_MIP_MIN_LOD", "1"};
+    } else if (charq && *charq && strcmp(charq, "orig"))
+        LOG("[RED] DM_OPW4_CHAR=%s: orig, mid or low; keeping the individual switches", charq);
+    for (int i = 0; i < n; i++) setenv(set[i].k, set[i].v, 1);
+    if (n) LOG("opw4 preset: quality %s, effects %s, env %s (%d switches bundled)", q ? q : "-", fx ? fx : "-", envq ? envq : "-", n);
+}
+
 // The settings in the state page, written when the game starts (main.c, after host loading): on iOS the loading runs at app launch, before the launcher has set DM_FPS_TARGET and
 // DM_RENDER_SCALE (Launcher.swift), and nothing reads the page before the game runs
 void dm_fps_state_apply(void) {
+    opw4_preset_apply();
     // Set the startup interval or runtime 60 fps cut mode after the launcher's settings are in place.
     g_fps_cut_active = 0;
     for (int i = 0; i < g_nmod; i++) {
@@ -844,15 +931,18 @@ void dm_fps_state_apply(void) {
         memset(dm_fps_state + 0x240, 0, 0x40);   // the side-chain range-guard counters (patches.py CTR_GUARD; +0x220..+0x237 is the enemy density mode and counters, written below)
         LOG("%s: cheats: build-time stubs take the launcher switches (state +0x120): %d of %d on", g_fps_mod, on, set);
     }
-    // The enemy density choice for a build whose patches stub it (OPW4_DENSITY): DM_ENEMY_DENSITY 100 (the original, the default), 70 or 50 at
+    // The enemy density choice for a build whose patches stub it (OPW4_DENSITY): DM_ENEMY_DENSITY 100 (the original), 70, 50 or 35 at
     // state +0x220; the stub scales an enemy group's active-member cap by it and counts eligible attempts, scaled refusals and the leader /
     // player-side / no-op passes at +0x224..+0x234 (hle_nvn.c logs them beside the cheat counters)
     if (g_density_stub) {
         const char *de = getenv("DM_ENEMY_DENSITY"); int mode = de ? atoi(de) : 100;
-        if (mode != 100 && mode != 70 && mode != 50) { LOG("[RED] DM_ENEMY_DENSITY=%s: must be 100, 70 or 50; keeping the original density", de); mode = 100; }
+        if (mode != 100 && mode != 70 && mode != 50 && mode != 35) { LOG("[RED] DM_ENEMY_DENSITY=%s: must be 100, 70, 50 or 35; keeping the original density", de); mode = 100; }
         memcpy(dm_fps_state + 0x220, &mode, 4);
         memset(dm_fps_state + 0x224, 0, 0x14);
-        LOG("%s: enemy density %d%% (state +0x220)", g_fps_mod, mode);
+        const char *re = getenv("DM_OPW4_REFILL"); int mask = re ? atoi(re) : 0;
+        if (mask != 0 && mask != 1 && mask != 3) { LOG("[RED] DM_OPW4_REFILL=%s: must be 0, 1 or 3; keeping the original refill", re); mask = 0; }
+        memcpy(dm_fps_state + 0x238, &mask, 4); memset(dm_fps_state + 0x23c, 0, 4);
+        LOG("%s: enemy density %d%%, refill mask %d (state +0x220)", g_fps_mod, mode, mask);
     }
     char cap[32]; snprintf(cap, sizeof cap, ", capped at %d fps", t);
     LOG("%s: frame step %s%s (%s)", g_fps_mod, !t ? "as the game sets it" : g_fstep_t120 ? "in ticks of 1/120 s decided by the host" : "in whole vsyncs decided by the host", t ? cap : "", e ? "DM_FPS_TARGET" : "game profile fps_target");

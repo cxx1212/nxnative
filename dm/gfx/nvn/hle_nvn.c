@@ -3988,7 +3988,7 @@ static void loading60_tick(uint64_t presents) {
     uint64_t draws = prev_dr ? dr_ - prev_dr : 0; prev_dr = dr_;
     double t = (now_ns() - g_l60_t0) / 1e9;
     if (g_l60_on) {
-        g_l60_hi = (g_l60_ema > 4.0 || draws > 800) ? g_l60_hi + 1 : 0;
+        g_l60_hi = ((g_l60_mode == 1 ? draws > 800 : (g_l60_ema > 4.0 || draws > 800))) ? g_l60_hi + 1 : 0;   // startup window: the sailing loading screen's GPU ema sits near 5 ms and tripped the 4 ms exit at 4.2 s (logs 2026-12-24), so only draws/movie/40 s close it
         if (movie) loading60_set(0, "movie started", presents);
         else if (g_l60_hi >= 30) loading60_set(0, "scene GPU/draws up", presents);
         else if (power_capped()) loading60_set(0, "power cap", presents);

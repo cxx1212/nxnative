@@ -1,5 +1,5 @@
-// Static texture top-mip skipping (DM_NVN_TEX_MIP_SKIP=0|1|2).
-// Skips the finest 1 or 2 mip levels of large block-compressed packaged 2D / 2D-array textures
+// Static texture top-mip skipping (DM_NVN_TEX_MIP_SKIP=0|1|2|3).
+// Skips the finest 1 to 3 mip levels of large block-compressed packaged 2D / 2D-array textures
 // at upload time to cut GPU memory footprint and bandwidth without recompiling games.
 // Textures that become GPU copy/clear sources or destinations are hardened back to full size
 // (keyed by guest storage address) so terrain/atlas copies never read truncated levels.
@@ -34,7 +34,7 @@ static inline unsigned nvn_mip_skip_parse(const char *s) {
     char *end = NULL;
     long v = strtol(s, &end, 10);
     if (end == s || v <= 0) return 0;
-    return v >= 2 ? 2u : 1u;
+    return v >= 3 ? 3u : (unsigned)v;
 }
 
 static inline unsigned nvn_mip_skip_mode(void) {
@@ -59,7 +59,7 @@ static inline uint32_t nvn_mip_skip_fit_levels(uint32_t w, uint32_t h, uint32_t 
     return levels < fit ? levels : fit;
 }
 
-// Number of top mip levels to skip (0, 1, or 2) for a packaged texture candidate.
+// Number of top mip levels to skip (0 to 3) for a packaged texture candidate.
 // Preserves at least 2 mip levels, at least 128x128 dimensions, and exact compression block alignment
 // so downstream compressed uploads and BC-to-ASTC 4x4 transcoders always see aligned extents.
 static inline unsigned nvn_mip_skip_calc(const nvn_mip_skip_desc *d, unsigned req_skip) {
@@ -71,7 +71,7 @@ static inline unsigned nvn_mip_skip_calc(const nvn_mip_skip_desc *d, unsigned re
     if (hi < 512u || lo < 256u) return 0;
     uint32_t levels = nvn_mip_skip_fit_levels(d->width, d->height, d->levels);
     if (levels < 3u) return 0;
-    unsigned max_try = req_skip > 2u ? 2u : req_skip;
+    unsigned max_try = req_skip > 3u ? 3u : req_skip;
     for (unsigned s = max_try; s >= 1u; s--) {
         if (levels < s + 2u) continue;
         uint32_t nw = d->width >> s;

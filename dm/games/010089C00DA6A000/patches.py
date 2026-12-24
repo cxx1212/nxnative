@@ -158,11 +158,11 @@ def frame_step(ctx):
     cheat(14, 0x39DFE4, '011040bd', [0xA93E1FE6, 0x52A87A46, 0xB9401007, 0x6B0600FF, 0x5400006A, 0x52A882C6, 0xB9001006, 0xBD401001, 0xA97E1FE6],
           'cheat (launcher switch 14): infinite countdown: a remaining time under 420 s ([x0+0x10]) is raised to 600 s before it is read')
 
-    # The enemy density choice (the launcher's DM_ENEMY_DENSITY, state +0x220: 100 original, 70, 50; loader.c writes it, the counters at
+    # The enemy density choice (the launcher's DM_ENEMY_DENSITY, state +0x220: 100 original, 70, 50, 35; loader.c writes it, the counters at
     # +0x224..+0x234 are logged by hle_nvn.c): the single-member spawn at main+0x910e0 counts a group's active entities and refuses past
     # byte[group+0x1a] (leader + members, typically 8) with the game's own failure return, which both spawn loops already handle. This stub
     # hooks that comparison (0x91150, cmp w21, w22: w21 active, w22 the cap, x19 the group, w20 the member slot) and shrinks w22 only for an
-    # enemy member: slot 0 is the leader and always passes (the named allocator main+0x99390 serves only slot 0; every slot above 0 takes
+    # enemy member (35 takes ceil(cap * 35 / 100), 8 -> 3: leader + 2 members): slot 0 is the leader and always passes (the named allocator main+0x99390 serves only slot 0; every slot above 0 takes
     # the soldier allocator main+0x9e300, pool class >= 4, and scripted named spawns never pass here), a player-side group
     # (byte[group+0xc] == 0, copied from the def's side byte) always passes, and any mode but 70/50 is the original comparison. 70 takes
     # ceil(cap * 7 / 10) (8 -> 6: leader + 5 members), 50 takes ceil(cap / 2) (8 -> 4). The group's member target is untouched, so kills
@@ -176,27 +176,39 @@ def frame_step(ctx):
     st.cbz(20, 'leader')                                            # slot 0: the leader, never scaled
     st.w(0x39400000 | (12 << 10) | (19 << 5) | 17); st.cbz(17, 'ally')   # ldrb w17, [x19, #0xc]: the group's side; 0 = the player's side
     st.adrp(16, STATE); st.w(LDRW(17, 16, 0x220))                   # the density mode
-    st.w(CMPW(17, 70)); st.bcond(0, 's70'); st.w(CMPW(17, 50)); st.bcond(1, 'noop')
+    st.w(CMPW(17, 70)); st.bcond(0, 's70'); st.w(CMPW(17, 35)); st.bcond(0, 's35'); st.w(CMPW(17, 50)); st.bcond(1, 'noop')
     st.w(0x11000400 | (1 << 10) | (22 << 5) | 17)                   # 50: add w17, w22, #1
     st.w(0x53000000 | (1 << 16) | (31 << 10) | (17 << 5) | 17)     # lsr w17, w17, #1: ceil(cap / 2)
     st.b('have')
     st.label('s70'); st.w(MOVZW(16, 7)); st.w(0x1B000000 | (16 << 16) | (31 << 10) | (22 << 5) | 17)   # mul w17, w22, w16
     st.w(0x11000000 | (9 << 10) | (17 << 5) | 17); st.w(MOVZW(16, 10))   # add w17, w17, #9
     st.w(0x1AC00800 | (16 << 16) | (17 << 5) | 17)                 # udiv w17, w17, w16: ceil(cap * 7 / 10)
+    st.label('s35'); st.w(MOVZW(16, 35)); st.w(0x1B000000 | (16 << 16) | (31 << 10) | (22 << 5) | 17)   # mul w17, w22, w16
+    st.w(0x11000000 | (99 << 10) | (17 << 5) | 17); st.w(MOVZW(16, 100))   # add w17, w17, #99
+    st.w(0x1AC00800 | (16 << 16) | (17 << 5) | 17)                 # udiv w17, w17, w16: ceil(cap * 35 / 100)
     st.label('have'); st.w(CMPW(17, 1)); st.bcond(2, 'clamped'); st.w(MOVZW(17, 1))   # at least the leader's place
     st.label('clamped'); st.w(0x6B000000 | (22 << 16) | (17 << 5) | 31); st.bcond(2, 'noop')   # cmp w17, w22: no shrink, the original cap
     st.w(0x2A000000 | (17 << 16) | (31 << 5) | 22)                  # mov w22, w17: the scaled cap
     dcount(0x224)                                                   # eligible attempts
-    st.w(ow); st.bcond(3, 'done')                                   # cmp w21, w22: under the scaled cap, spawn as the game does
+    st.w(ow); st.bcond(3, 'refill')                                 # cmp w21, w22: under the scaled cap, the refill throttle decides
     dcount(0x228)                                                   # scaled refusals: the game's own b.hs refuses this spawn
     st.b('done')
     st.label('leader'); dcount(0x22C); st.b('done')
     st.label('ally'); dcount(0x230); st.b('done')
-    st.label('noop'); dcount(0x234)
+    st.label('noop'); dcount(0x234); st.b('refill')
+    # Refill throttle (the launcher's DM_OPW4_REFILL, mask at state +0x238, attempt counter +0x23c): the per-group cap alone
+    # feels weak when many groups each refill instantly, so a mask of 1 lets one member spawn in two attempts and 3 one in
+    # four, spreading refills (and the first fill) over time; a refused attempt returns through the game's own b.hs path
+    # (w21 = w22 makes the comparison refuse) and both spawn loops retry it. Leader/player-side/scripted spawns never pass
+    # here. Kill-count missions refill slower; a scripted wave that must field N members at once is delayed, not blocked
+    st.label('refill'); st.adrp(16, STATE); st.w(LDRW(17, 16, 0x238)); st.cbz(17, 'done')
+    st.w(LDRW(17, 16, 0x23C)); st.w(0x11000400 | (17 << 5) | 17); st.w(0xB9000000 | ((0x23C // 4) << 10) | (16 << 5) | 17)
+    st.w(LDRW(16, 16, 0x238)); st.w(0x6A000000 | (16 << 16) | (17 << 5) | 31); st.bcond(0, 'done')   # tst counter, mask: every (mask+1)th attempt passes
+    st.w(0x2A000000 | (22 << 16) | (31 << 5) | 21); dcount(0x228)   # mov w21, w22: the comparison at done refuses this attempt
     st.label('done'); st.w(LDP_POST(16, 17, 31, 16)); st.w(ow)
     st.items.append(('b', 'out')); st.label('out')
     start = st.emit_all(); emit(B(here(), 0x91154))
-    fs_put(0x91150, [B(0x91150, start)], 'enemy density: the active cap of an enemy member spawn (byte[group+0x1a]) scaled by the launcher choice (state +0x220: 100 original, 70, 50); the leader and the player side always passes')
+    fs_put(0x91150, [B(0x91150, start)], 'enemy density: the active cap of an enemy member spawn (byte[group+0x1a]) scaled by the launcher choice (state +0x220: 100 original, 70, 50, 35); the leader and the player side always passes')
     ctx.capabilities.add('OPW4_DENSITY')
     # The 60 Hz selection, switchable at launch through the frame-rate target: the stubs read the host's target
     # (state +0x0, the float DM_FPS_TARGET / fps_target writes there) and run the 60 Hz word only at 60; at 30 the

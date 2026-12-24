@@ -47,7 +47,7 @@ render_base	1600x900 1600x900
 # 60 out of reach on this phone, so the tested route is a 30 fps base with frame generation showing 60 (framegen
 # below, fps_target 30): 0.60 renders 960x540 and is the dynamic resolution's ceiling. MTL4 pipelines on: the
 # pipeline archive and hybrid pipelines (v1 shipped the launcher default off, as Mario Wonder's final3 did)
-render_scale	0.60
+render_scale	0.80
 # The crowd battles' cost varies by the second (effect bursts measure GPU p95 35-69 ms against a 10-16 ms median), so
 # no fixed scale both holds the base rate through a burst and keeps quiet scenes sharp: the host dynamic resolution
 # holds the scale at the 0.60 ceiling in quiet frames and steps it to the 0.40 floor (0.27 with the game's 0.68 tier)
@@ -58,13 +58,13 @@ dyn_scale	high
 # (above), and the synthesized halfway frame shows 60 at a 30 fps base. Synthesis runs at the render scale, not the
 # swapchain's 1920x1080 (nvn_fg.inc fg_follow_scale; at shown size it cost 16-19 ms of GPU per generated frame in the
 # crowd tail and pulled the base rate under 30)
-framegen	on
+framegen	off
 # Loading at 60 fps by default (the launcher's DM_LOADING60, hle_nvn.c loading60_tick): the startup loading runs 20-25 s with the GPU idle
 # (0.2-0.3 ms a frame) while the frame task waits 1/30 s, so the host flips the frame-step target to 60 through the startup window (the stubs
 # read it live and select the game's own 60 Hz mode) and back at the first movie, a real scene, the power cap or 40 s. Whether the loading is
 # frame-stepped is unproven: the [loading60] first-movie log line is the on/off measurement, and the launcher switch turns it off
 loading60	on
-mip_min_lod	1
+mip_min_lod	1.5
 # MetalFX present costs GPU time every frame and the crowd battles are attachment-bound: the standard present is
 # the tested default (the merged build's MetalFX-on sessions measured GPU p50 17-28 ms in crowds; off is the fix build's default)
 present_upscale	off
@@ -87,12 +87,12 @@ pv_mesh	off
 # at launch without a rebuild (README.md "Frame rate"). The tested default is 30 with frame generation (above):
 # the crowd tail's GPU cost and the phone's thermal wall do not hold a native 60 (2026-12-22/23 sessions), and the
 # launcher's 60 remains one switch away for quieter scenes
-fps_target	30
+fps_target	60
 # The updates do not wait for the presents, so holding late frames only paces the screen (Age of Calamity).
 fps_hold	on
 op_mode	handheld
 nvn_cut	256
-tex_mip_skip	1
+tex_mip_skip	2
 # KTGL binds whole mesh pools and its soldiers' attributes feed integer shader inputs (Age of Calamity: millions of
 # vertices a frame over the bound ranges); only over the vertices each draw reads.
 
