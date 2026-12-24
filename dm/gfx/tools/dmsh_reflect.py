@@ -447,6 +447,14 @@ _ARRAY_DEVICE_ACCESSOR = re.compile(
     r'^ +device T& operator \[\] \(size_t pos\) device\n *\{\n *return elements\[pos\];\n *\}', re.M)
 
 
+def fragment_stores(src):
+    """True when a fragment shader writes memory of its own (an image, a buffer, an atomic) or exports depth, coverage or stencil: what must not happen for a fragment the depth
+    test hides, so such a shader is tested before it runs whenever the game asks for that (dmsh_build.py early_killer). The host's texture read tracking is not counted"""
+    own = src.replace(POOL_MARK, '').replace(BUFFER_POOL_READ, '').replace(ROW_POOL_READ, '')
+    own = _ARRAY_DEVICE_ACCESSOR.sub('', own)
+    return bool(_POOL_WRITES.search(own) or re.search(r'\bdevice\b', re.sub(r'\bconst\s+device\b', '', own)))
+
+
 def pool_early_variant(src):
     """Return the eligible draw state for a fragment with host texture read tracking."""
     if POOL_MARK not in src or '[[early_fragment_tests]]' in src:
@@ -586,6 +594,7 @@ def reflect(key, stage, msl, res):
                 if any(msl.startswith('.atomic_', pool_index_end(msl, a.end(), nm)) for a in accesses):
                     e.update(atomic=True, rw=True)
         elif nm == abi.TEX_QUERY_MEMBER: e.update(kind=abi.KIND_TEX_QUERY)
+        elif nm.startswith(abi.TEX_META_PREFIX) and nm[len(abi.TEX_META_PREFIX):].isdigit(): e.update(kind=abi.KIND_TEX_META, reg=int(nm[len(abi.TEX_META_PREFIX):]))
         elif nm == 'support_buffer': e.update(kind=abi.KIND_SUPPORT)
         elif c := re.fullmatch(r'[a-z]+_c(\d+)', nm):
             n = int(c.group(1))

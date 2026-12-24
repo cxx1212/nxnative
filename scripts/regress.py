@@ -99,7 +99,6 @@ rfs = shader_lib.romfs
 # Where they are depends on the machine (a drive with room for the trees and the games' NSP folders): set with --root / --games-dir or REGRESS_ROOT / REGRESS_GAMES, checked in main
 ROOT = Path(os.environ.get('REGRESS_ROOT', ''))
 GAMES = Path(os.environ.get('REGRESS_GAMES', ''))
-REWRITER = ('dm/tools/patch_nso.py', 'dm/tools/jump_solver.py', 'dm/tools/nso.py', 'dm/tools/mod_layout.py', 'dm/tools/nso_code.py', 'dm/tools/nso_asm.py', 'dm/tools/nso_syms.py', 'dm/tools/nso_match.py', 'dm/tools/sdk_patches.py', 'dm/tools/engine_patches.py', 'dm/tools/ue_cvar.py', 'dm/tools/ue_malloc.py', 'dm/tools/ue_region.py', 'dm/tools/ue_ring.py', 'dm/tools/fps_target.py', 'dm/tools/monolith_fps.py', 'dm/tools/monolith_region.py', 'dm/tools/re_engine_region.py', 'dm/tools/loader_census.py', 'dm/tools/ue_fixed_rate.py', 'dm/tools/unity_fps.py', 'dm/tools/unity_bucket.py', 'dm/tools/snowdrop_pools.py')
 HEAVY_EXE = {'clang', 'make', 'xcodebuild', 'ld', 'ld64', 'swift-frontend', 'dotnet', 'metal', 'metal-tt', 'air-tt', 'applegpu-nt', 'dmsh_xlate', 'spirv-cross'}   # jobs that skew a measurement
 PY_EXE = r'(?:python|pypy)(?:\d+(?:\.\d+)*t?)?'
 HEAVY_PY = r'(?<![\w.-])(?:dmsh_build|shader_split|own_compilers|patch_nso|vk_shaders)\.py(?![\w.-])'   # (the shared measuring rule)
@@ -499,7 +498,7 @@ def supplemental_gl_root(g, tree):
 def gl_chain_parts(tree, roots, fixed=False):
     """(translator digest, side digest, sources digest) of a GL shader build on roots."""
     v = digest([tree.path / 'dm/gfx/tools/gl_shaders.py'])[:12]
-    side = digest([tree.path / p for p in ('dm/gfx/tools/mvgl.py', 'dm/gfx/tools/dmsh_chain.py', 'dm/ios/tools/ios_metal.py')])
+    side = digest(tool_inputs.layer_tool_files(tree.path, 'gl'), root=tree.path)
     if fixed:
         side += ':fixed-function'
     else:
@@ -527,7 +526,7 @@ def chain_key(tree, g, tools):
             sources += ':gl:' + gsources
     elif g.kind == 'vk':
         v, inp = digest([tree.path / 'dm/gfx/tools/vk_shaders.py'])[:12], g.ver
-        side = ''
+        side = digest(tool_inputs.layer_tool_files(tree.path, 'vk'), root=tree.path)
         vk = load_module('regress_vk_sources', REPO / 'dm/gfx/tools/vk_shaders.py')
         sources = digest(sorted(Path(p) for root in g.shader_roots() for p in vk.spirv_files(root)), root=g.build)
     elif g.kind == 'gl':
@@ -1006,7 +1005,8 @@ def host_for(tree, g, jobs):
 
 
 def rewriter_key(tree):
-    return digest([tree.path / f for f in REWRITER] + sorted((tree.path / 'dm/games').glob('*/patches.py')))[:16]
+    patches = sorted((tree.path / 'dm/games').glob('*/patches.py'))
+    return digest(tool_inputs.rewriter_tool_files(tree.path, patches), root=tree.path)[:16]
 
 
 def build_modules_key(patched):
@@ -1023,6 +1023,7 @@ def modules_for(tree, g, rewrite, jobs):
     """The rewritten modules a run takes: the build's (rewrite False), or the tree's patch_nso.py on the build's extracted modules, cached by the rewriter and actual inputs"""
     if not rewrite: return g.patched, build_modules_key(g.patched)
     mods = g.env(tree)
+    mods.pop('DM_EXEFS_PATCHES', None)   # regression comparisons run stock modules; never bake ambient user ExeFS mod patches into cached outputs
     if not g.derived:
         # Registered builds rewrite with this revision's original profile. The
         # shader-table copy also contains patches.py; exposing both registers
@@ -2021,16 +2022,20 @@ def cmd_impact(a):
     r = usage.impact(rng, manifests)
     names = {d.name: (d / 'README.md').read_text(errors='replace').split('\n', 1)[0].lstrip('# ').split(' (`')[0] if (d / 'README.md').is_file() else d.name for d in (REPO / 'dm/games').iterdir() if d.is_dir()}
     st = collections.Counter(v['status'] for v in r['games'].values())
-    L = [f"## regress.py impact `{rng}`", '', f"{st['affected']} games use what the change touches, {st['broad']} only through a broad rule (every game of its API), {st['not affected']} not affected, {st['unknown']} unknown (no usage manifest); "
+    no_manifest = sum(1 for v in r['games'].values() if v['status'] == 'unknown' and v.get('reason') != 'unmapped')
+    unmapped_unknown = sum(1 for v in r['games'].values() if v['status'] == 'unknown' and v.get('reason') == 'unmapped')
+    unk_note = f'{no_manifest} no usage manifest' + (f', {unmapped_unknown} unmapped changes' if unmapped_unknown else '')
+    L = [f"## regress.py impact `{rng}`", '', f"{st['affected']} games use what the change touches, {st['broad']} only through a broad rule (every game of its API), {st['not affected']} not affected, {st['unknown']} unknown ({unk_note}); "
          f"{len(r['changed'])} files changed, {len(r['names'])} NVN / HLE entry points reached through the host's callers, {len(r['patterns'])} rules of dm/tools/impact_map.tsv", '',
          '| game | status | what it uses of the change (kind: name ×count; for broad, the broad rows) |', '|---|---|---|']
     order = {'affected': 0, 'broad': 1, 'not affected': 2, 'unknown': 3}
     for gid, v in sorted(r['games'].items(), key=lambda x: (order[x[1]['status']], x[0])):
-        if v['status'] == 'unknown' and not a.all: continue
+        if v['status'] == 'unknown' and v.get('reason') != 'unmapped' and not a.all: continue
         ms = v.get('narrow') or v['matches']
         top = ', '.join(f'{k}: {n} ×{c}' for k, n, c, _ in ms[:6]) + (f' … ({len(ms)} in all)' if len(ms) > 6 else '')
+        if not top and v.get('reason') == 'unmapped': top = 'unmapped changed files'
         L.append(f"| {names.get(gid, gid)} `{gid}` | {v['status']} | {top} |")
-    if st['unknown'] and not a.all: L += ['', f"Unknown (no usage.tsv): {st['unknown']} profiles (--all lists them)."]
+    if no_manifest and not a.all: L += ['', f"Unknown (no usage.tsv): {no_manifest} profiles (--all lists them)."]
     L += ['', '### Why', ''] + [f'- `{p}` ← {w}' for p, w in r['patterns']] + [f'- `{k}:{n}` ← {w}' for k, n, w in r['names'][:30]] + (['- … more entry points'] if len(r['names']) > 30 else [])
     if r['unmapped']: L += ['', 'Changed files no rule maps (add them to dm/tools/impact_map.tsv): ' + ', '.join(f'`{f}`' for f in r['unmapped'])]
     md = '\n'.join(L) + '\n'

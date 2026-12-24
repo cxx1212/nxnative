@@ -13,6 +13,7 @@ bool dm_pad_layout_offered(int layout);   // Tap only in handheld mode; custom a
 void dm_pad_layout_set(int layout);   // releases every touch first, and is saved for the next start; picking custom first builds it from the current layout
 void dm_pad_editor_open(void);   // opens the button layout editor over the game (DmGamepad.m); game input pauses while it is open
 bool dm_pad_tap(void);   // DmGamepad.m: Tap mode (no controls, every touch to the game); the Tap layout (2) while it is on
+void front_ios_quit(void);   // front_ios.m: clean in-game quit (delivers ExitRequest while the game holds the exit lock, flushes cloud saves, then shuts down)
 bool dm_pad_tap_offered(void);   // Tap only in handheld mode
 void dm_pad_tap_set(bool on);   // releases every touch first, and is saved for the next start
 bool dm_pad_custom_offered(void);   // touch controls are active (not in Tap, no controller connected, not hidden by keyboard use)

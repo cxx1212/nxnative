@@ -8,7 +8,7 @@ var gameMenuModel: LauncherModel?   // the settings screen's model (Launcher.swi
 
 // Front ends supply DM_GAME_MENU_TEXT in this order. Keep each position stable for older front ends.
 enum GameMenuText: Int, CaseIterable {
-    case moreSettings, controllerLayout, tap, fixedSetting, screenshot, touchControls
+    case moreSettings, controllerLayout, tap, fixedSetting, screenshot, touchControls, quitGame
 
     var fallback: String {
         switch self {
@@ -18,6 +18,7 @@ enum GameMenuText: Int, CaseIterable {
         case .fixedSetting: return "已在 env.txt 中设置"
         case .screenshot: return "截图"
         case .touchControls: return "触摸控制"
+        case .quitGame: return "退出游戏"
         }
     }
 
@@ -76,6 +77,9 @@ private func gameMenuItems() -> [UIMenuElement] {
     // First, above the layout and the settings: it is the one mid-game action a player reaches for often
     let shot = UIAction(title: GameMenuText.screenshot.text, image: UIImage(systemName: "camera")) { _ in front_screenshot_take() }
     items.insert(UIMenu(options: .displayInline, children: [shot]), at: 0)
+    // Last, in its own section: lets games holding Horizon's exit lock flush buffered saves on ExitRequest before exiting
+    let quit = UIAction(title: GameMenuText.quitGame.text, image: UIImage(systemName: "rectangle.portrait.and.arrow.right"), attributes: .destructive) { _ in front_ios_quit() }
+    items.append(UIMenu(options: .displayInline, children: [quit]))
     return items
 }
 

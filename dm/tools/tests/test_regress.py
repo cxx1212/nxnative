@@ -1086,6 +1086,40 @@ out = Path(sys.argv[2]) / 'b-v'; out.mkdir(parents=True, exist_ok=True)
                     self.assertEqual(first, key(form, b'original'), 'the same bytes, the same key')
                     self.assertNotEqual(first, key(form, b'changed!'), 'changed bytes under the same name, another key')
 
+    def test_vk_and_gl_chain_keys_track_transitive_helpers_and_min_os(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            vk_rels = [str(p.relative_to(REPO)) for p in regress.tool_inputs.layer_tool_files(REPO, 'vk')]
+            gl_rels = [str(p.relative_to(REPO)) for p in regress.tool_inputs.layer_tool_files(REPO, 'gl')]
+            for rel in set(vk_rels) | set(gl_rels) | {'dm/gfx/tools/dmsh_build.py'}:
+                dst = root / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes((REPO / rel).read_bytes())
+            tree = NS(path=root)
+            vk_g = NS(kind='vk', ver='v0', env=lambda t: dict(regress.os.environ), shader_roots=list, build=root)
+            gl_g = NS(kind='gl', ver='v0', shader_roots=list)
+            gl_mod = NS(sources=lambda roots: [(b'void main() {}', 'frag', 'synthetic')])
+            with patch.dict(os.environ, {}, clear=True), patch.object(regress.shutil, 'which', return_value=None):
+                vk_base = regress.chain_key(tree, vk_g, 'tools')[2]
+                self.assertEqual(vk_base, regress.chain_key(tree, vk_g, 'tools')[2])
+                (root / 'dm/gfx/tools/dmsh_build.py').write_bytes(b'# unrelated\n')
+                self.assertEqual(vk_base, regress.chain_key(tree, vk_g, 'tools')[2])
+                for rel in ('dm/gfx/tools/vk_geom.py', 'dm/gfx/tools/vk_gro.py', 'dm/gfx/tools/smolv/decode.cpp', 'dm/mac/min_os.mk'):
+                    p = root / rel; old = p.read_bytes()
+                    p.write_bytes(old + b'\n')
+                    self.assertNotEqual(vk_base, regress.chain_key(tree, vk_g, 'tools')[2], rel)
+                    p.write_bytes(old)
+                    self.assertEqual(vk_base, regress.chain_key(tree, vk_g, 'tools')[2], rel)
+                with patch.object(regress, 'load_module', return_value=gl_mod):
+                    gl_base = regress.chain_key(tree, gl_g, 'tools')[2]
+                    self.assertEqual(gl_base, regress.chain_key(tree, gl_g, 'tools')[2])
+                    for rel in ('dm/gfx/tools/mvgl.py', 'dm/gfx/tools/dmsh_chain.py', 'dm/tools/romfs.py', 'dm/mac/min_os.mk'):
+                        p = root / rel; old = p.read_bytes()
+                        p.write_bytes(old + b'\n')
+                        self.assertNotEqual(gl_base, regress.chain_key(tree, gl_g, 'tools')[2], rel)
+                        p.write_bytes(old)
+                        self.assertEqual(gl_base, regress.chain_key(tree, gl_g, 'tools')[2], rel)
+
     def test_baseline_context_tracks_route_save_artifacts_and_settings(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td); save = root / 'save'; save.mkdir()
@@ -1377,11 +1411,36 @@ out = Path(sys.argv[2]) / 'b-v'; out.mkdir(parents=True, exist_ok=True)
             self.assertNotEqual(key2, key1)
 
             tree = NS(path=root)
-            syms = root / 'dm/tools/nso_syms.py'; syms.parent.mkdir(parents=True)
-            syms.write_text('v1\n')
+            for rel in (str(p.relative_to(REPO)) for p in regress.tool_inputs.rewriter_tool_files(REPO)):
+                dst = root / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes((REPO / rel).read_bytes())
             rev1 = regress.rewriter_key(tree)
-            syms.write_text('v2\n')
-            self.assertNotEqual(regress.rewriter_key(tree), rev1)
+            for rel in ('dm/tools/nso_syms.py', 'dm/tools/exefs_patch.py', 'dm/tools/decomp.py', 'dm/tools/native_c.py'):
+                p = root / rel; old = p.read_bytes()
+                p.write_bytes(old + b'\n')
+                self.assertNotEqual(regress.rewriter_key(tree), rev1, rel)
+                p.write_bytes(old)
+                self.assertEqual(regress.rewriter_key(tree), rev1, rel)
+
+    def test_modules_for_strips_ambient_exefs_patches(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td); exefs = root / 'extract/v0/ExeFS'; exefs.mkdir(parents=True)
+            (exefs / 'main').write_bytes(b'main-nso')
+            (root / 'dm/games/0100000000000000').mkdir(parents=True)
+            (root / 'dm/games/0100000000000000/game.tsv').write_text('build\tmain\tdeadbeef\n')
+            g = NS(id='0100000000000000', folder=root, build=root, ver='v0', patched=root / 'patched_v0', derived=False,
+                   env=lambda t: {'DM_GAME': '0100000000000000', 'DM_EXEFS_PATCHES': str(root / 'ambient-mods')})
+            tree = NS(id='rev', path=root, py=lambda *a: 'main\n')
+            seen_env = {}
+            def fake_run(items, jobs, cmd_fn, log_fn, env, tool):
+                seen_env.update(env)
+                dst = Path(cmd_fn('main')[3])
+                for ext in ('patched.bin', 'fixups.tsv', 'gates.tsv'): (dst / f'main.{ext}').write_bytes(b'ok')
+            with patch.object(regress, 'rewriter_key', return_value='rev1'), patch.object(regress, 'say'), \
+                 patch.object(regress.proc_group, 'run_parallel', side_effect=fake_run):
+                regress.modules_for(tree, g, True, 1)
+            self.assertNotIn('DM_EXEFS_PATCHES', seen_env)
 
     def test_vk_build_records_failure_even_without_generated_shaders(self):
         with tempfile.TemporaryDirectory() as td:

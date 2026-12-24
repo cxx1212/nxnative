@@ -832,10 +832,21 @@ static void *fetch_thread(void *p) {
     if (late) { unlink(j->part); pthread_mutex_destroy(&j->mu); pthread_cond_destroy(&j->cv); free(j); }
     return NULL;
 }
+static struct timespec ts_add_ms(struct timespec ts, int ms) {
+    ts.tv_sec += ms / 1000;
+    ts.tv_nsec += (long)(ms % 1000) * 1000000L;
+    if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+    else if (ts.tv_nsec < 0) { ts.tv_sec--; ts.tv_nsec += 1000000000L; }
+    return ts;
+}
+static int ts_cmp(struct timespec a, struct timespec b) {
+    if (a.tv_sec != b.tv_sec) return a.tv_sec < b.tv_sec ? -1 : 1;
+    if (a.tv_nsec != b.tv_nsec) return a.tv_nsec < b.tv_nsec ? -1 : 1;
+    return 0;
+}
 static void deadline(int ms, struct timespec *ts) {
     clock_gettime(CLOCK_REALTIME, ts);
-    ts->tv_sec += ms / 1000; ts->tv_nsec += (long)(ms % 1000) * 1000000;
-    if (ts->tv_nsec >= 1000000000) { ts->tv_sec++; ts->tv_nsec -= 1000000000; }
+    *ts = ts_add_ms(*ts, ms);
 }
 static int fetch_timed(const char *cloud, const char *local, int ms, ss_cloud_id *id) {   // front_save_sync_fetch's answer, or -1 at the time limit (or with no thread to wait on)
     static _Atomic unsigned seq;
@@ -1122,6 +1133,7 @@ int save_store_acquire_temp(const char *base, uint64_t *token_out) {
 }
 
 void save_store_release(uint64_t token) { (void)token; }
+void save_store_release_all(void) {}
 #else
 typedef struct {
     dev_t dev;
@@ -1136,6 +1148,10 @@ static pthread_once_t g_store_lock_once = PTHREAD_ONCE_INIT;
 static store_lock_t *g_store_locks;
 static size_t g_store_lock_n, g_store_lock_cap;
 static uint64_t g_store_lock_next_id;
+
+// A child being spawned holds a copy of every descriptor until its exec, O_CLOEXEC or not, and close() alone leaves the lock with that copy: unlock first. Under
+// g_store_lock_mu, so a fork() sees the descriptor in the table or not at all. Never in the atfork child: the unlock would take the parent's lock away.
+static void store_lock_drop(int fd) { flock(fd, LOCK_UN); close(fd); }
 
 static void store_lock_atfork_prepare(void) { pthread_mutex_lock(&g_store_lock_mu); }
 static void store_lock_atfork_parent(void) { pthread_mutex_unlock(&g_store_lock_mu); }
@@ -1187,8 +1203,8 @@ static int store_lock_acquire_impl(const char *base, int persistent, uint64_t *t
         size_t ncap = g_store_lock_cap ? g_store_lock_cap * 2 : 16;
         store_lock_t *grown = realloc(g_store_locks, ncap * sizeof *grown);
         if (!grown) {
+            store_lock_drop(fd);
             pthread_mutex_unlock(&g_store_lock_mu);
-            close(fd);
             errno = ENOMEM;
             return SS_LOCK_ERR;
         }
@@ -1209,6 +1225,13 @@ static int store_lock_acquire_impl(const char *base, int persistent, uint64_t *t
     return SS_LOCK_OK;
 }
 
+void save_store_release_all(void) {
+    pthread_mutex_lock(&g_store_lock_mu);
+    for (size_t i = 0; i < g_store_lock_n; i++) store_lock_drop(g_store_locks[i].fd);
+    g_store_lock_n = 0;
+    pthread_mutex_unlock(&g_store_lock_mu);
+}
+
 int save_store_acquire(const char *base) { return store_lock_acquire_impl(base, 1, NULL); }
 
 int save_store_acquire_temp(const char *base, uint64_t *token_out) {
@@ -1218,19 +1241,17 @@ int save_store_acquire_temp(const char *base, uint64_t *token_out) {
 
 void save_store_release(uint64_t token) {
     if (!token) return;
-    int close_fd = -1;
     pthread_mutex_lock(&g_store_lock_mu);
     for (size_t i = 0; i < g_store_lock_n; i++) {
         if (g_store_locks[i].id != token) continue;
         if (g_store_locks[i].temp_refs > 0) g_store_locks[i].temp_refs--;
         if (!g_store_locks[i].persistent && g_store_locks[i].temp_refs == 0) {
-            close_fd = g_store_locks[i].fd;
+            store_lock_drop(g_store_locks[i].fd);
             g_store_locks[i] = g_store_locks[--g_store_lock_n];
         }
         break;
     }
     pthread_mutex_unlock(&g_store_lock_mu);
-    if (close_fd >= 0) close(close_fd);
 }
 #endif
 
@@ -1240,7 +1261,8 @@ typedef struct {
     int mounted, unsafe;
     int want, busy, failed;   // a send asked for without a Commit (the mount found this save newer, a flush); a send running; the last one failed
     _Atomic int on, offline;
-    uint64_t commits, sent;   // Commits seen; the Commits the last send covered
+    uint64_t commits, sent, quiet_seen;   // Commits seen; the Commits the last send covered; the Commit count quiet_until was set for
+    struct timespec quiet_until;          // when this slot's QUIET_MS debounce window expires
     char save[PATH_MAX], title[24], cloud[PATH_MAX];
 } sync_slot_t;
 
@@ -1254,30 +1276,53 @@ static sync_slot_t g_slots[SS_USERS] = {
     {.mount_mu = PTHREAD_MUTEX_INITIALIZER}, {.mount_mu = PTHREAD_MUTEX_INITIALIZER},
 };
 
-static int sender_next_slot_locked(void) {
-    for (int i = 0; i < SS_USERS; i++) {
+// Choose the next slot to send under g_mu:
+//   0..SS_USERS-1 : ready to send immediately (urgent `want` slots first, then debounced slots whose QUIET_MS window elapsed, round-robin from next_start)
+//   -2            : at least one dirty slot is still in its quiet window; *wait_until receives the earliest deadline across all dirty slots
+//   -1            : idle (no urgent or dirty slots)
+static int sender_pick_locked(struct timespec now, int next_start, struct timespec *wait_until) {
+    int start = ((next_start % SS_USERS) + SS_USERS) % SS_USERS;
+    for (int k = 0; k < SS_USERS; k++) {
+        int i = (start + k) % SS_USERS;
         if (atomic_load(&g_slots[i].on) && g_slots[i].want) return i;
     }
-    for (int i = 0; i < SS_USERS; i++) {
-        if (atomic_load(&g_slots[i].on) && g_slots[i].commits != g_slots[i].sent) return i;
+    struct timespec max_until = ts_add_ms(now, QUIET_MS), earliest = {0, 0};
+    int ready = -1, has_wait = 0;
+    for (int k = 0; k < SS_USERS; k++) {
+        int i = (start + k) % SS_USERS;
+        sync_slot_t *sl = &g_slots[i];
+        if (!atomic_load(&sl->on) || sl->commits == sl->sent) continue;
+        if (sl->quiet_seen != sl->commits || ts_cmp(sl->quiet_until, max_until) > 0) {
+            sl->quiet_seen = sl->commits;
+            sl->quiet_until = max_until;
+        }
+        if (ts_cmp(sl->quiet_until, now) <= 0) {
+            if (ready < 0) ready = i;
+        } else if (!has_wait || ts_cmp(sl->quiet_until, earliest) < 0) {
+            earliest = sl->quiet_until;
+            has_wait = 1;
+        }
+    }
+    if (ready >= 0) return ready;
+    if (has_wait) {
+        if (wait_until) *wait_until = earliest;
+        return -2;
     }
     return -1;
 }
 
 static void *sender(void *arg) {
     (void)arg;
+    int last_u = SS_USERS - 1;
     pthread_mutex_lock(&g_mu);
     for (;;) {
-        int u;
-        while ((u = sender_next_slot_locked()) < 0) pthread_cond_wait(&g_cv, &g_mu);
+        struct timespec now, wait_until;
+        clock_gettime(CLOCK_REALTIME, &now);
+        int u = sender_pick_locked(now, (last_u + 1) % SS_USERS, &wait_until);
+        if (u == -1) { pthread_cond_wait(&g_cv, &g_mu); continue; }
+        if (u == -2) { pthread_cond_timedwait(&g_cv, &g_mu, &wait_until); continue; }
+        last_u = u;
         sync_slot_t *sl = &g_slots[u];
-        for (uint64_t seen = sl->commits; !sl->want; ) {   // quiet for QUIET_MS since the last Commit (a flush does not wait)
-            struct timespec ts; deadline(QUIET_MS, &ts);
-            int r = 0;
-            while (!sl->want && sl->commits == seen && r != ETIMEDOUT) r = pthread_cond_timedwait(&g_cv, &g_mu, &ts);
-            if (sl->commits == seen) break;
-            seen = sl->commits;
-        }
         uint64_t upto = sl->commits;
         char save[PATH_MAX], title[24], cloud[PATH_MAX];
         snprintf(save, sizeof save, "%s", sl->save);
@@ -1472,7 +1517,13 @@ void save_sync_committed_user(int user) {
     if (user < 0 || user >= SS_USERS) return;
     sync_slot_t *sl = &g_slots[user];
     if (!atomic_load(&sl->on)) return;
-    pthread_mutex_lock(&g_mu); sl->commits++; pthread_cond_broadcast(&g_cv); pthread_mutex_unlock(&g_mu);
+    pthread_mutex_lock(&g_mu);
+    struct timespec now; clock_gettime(CLOCK_REALTIME, &now);
+    sl->commits++;
+    sl->quiet_seen = sl->commits;
+    sl->quiet_until = ts_add_ms(now, QUIET_MS);
+    pthread_cond_broadcast(&g_cv);
+    pthread_mutex_unlock(&g_mu);
 }
 
 void save_sync_committed(void) { save_sync_committed_user(0); }
@@ -1596,7 +1647,7 @@ int ss_store_conditional(const char *local, const char *cloud, const ss_cloud_id
     if (close(out) && !r) { r = -1; err = errno; }
     if (r) { unlink(part); errno = err; return SS_STORE_ERR; }
 #if !TARGET_OS_IPHONE
-    int dirfd = open(dir, O_RDONLY | O_DIRECTORY);
+    int dirfd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (dirfd < 0) { err = errno; unlink(part); errno = err; return SS_STORE_ERR; }
     while (flock(dirfd, LOCK_EX) < 0) {
         if (errno == EINTR) continue;
@@ -1622,6 +1673,7 @@ int ss_store_conditional(const char *local, const char *cloud, const ss_cloud_id
         else err = errno;
     }
 #if !TARGET_OS_IPHONE
+    flock(dirfd, LOCK_UN);
     close(dirfd);
 #endif
     if (res != SS_STORE_OK) unlink(part);
